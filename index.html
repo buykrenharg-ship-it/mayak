@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+@property --c{syntax:'<color>';inherits:true;initial-value:#34d399}
+:root{--bg:#070b14;--ink:#e8edf7;--mut:#8592ad;--glass:rgba(255,255,255,.055);--line:rgba(255,255,255,.1);
+--on:#34d399;--maybe:#fbbf24;--off:#f87171;--c:#34d399;--ease:cubic-bezier(.22,.8,.24,1);transition:--c .9s var(--ease)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{min-height:100vh;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px calc(env(safe-area-inset-bottom,0px) + 100px);
+background:radial-gradient(120% 55% at 50% -8%,color-mix(in srgb,var(--c) 24%,transparent),transparent 62%),var(--bg);overflow-x:hidden}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+h1{font-size:20px;margin:0;letter-spacing:.5px;font-weight:700}
+.sub{color:var(--mut);font-size:13px}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;transition:transform .18s var(--ease),background .25s,border-color .25s}
+button:active,.chip:active,.tg:active{transform:scale(.95)}
+.ref{width:40px;height:40px;border-radius:50%;background:var(--glass);border:1px solid var(--line);font-size:19px}
+.ref.spin{animation:sp .8s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
+
+.view{display:none}
+.view.on{display:block;animation:in .42s var(--ease)}
+@keyframes in{from{opacity:0;transform:translateY(12px) scale(.985)}}
+.view.on>*{animation:in .5s var(--ease) both}
+.view.on>*:nth-child(2){animation-delay:.05s}.view.on>*:nth-child(3){animation-delay:.1s}.view.on>*:nth-child(4){animation-delay:.15s}.view.on>*:nth-child(5){animation-delay:.2s}
+
+.lh{position:relative;height:290px;display:grid;place-items:center;margin:2px 0 6px}
+.beam{position:absolute;width:580px;height:580px;border-radius:50%;pointer-events:none;
+background:conic-gradient(from 0deg,color-mix(in srgb,var(--c) 40%,transparent),transparent 15%,transparent);
+animation:sp 7s linear infinite;mask:radial-gradient(circle,#000 18%,transparent 66%);-webkit-mask:radial-gradient(circle,#000 18%,transparent 66%)}
+.ring{position:absolute;width:210px;height:210px;border-radius:50%;border:1.5px solid color-mix(in srgb,var(--c) 55%,transparent);animation:pulse 3.2s ease-out infinite}
+.ring.b{animation-delay:1.6s}@keyframes pulse{from{transform:scale(.62);opacity:.85}to{transform:scale(1.55);opacity:0}}
+.lens{position:relative;width:176px;height:176px;border-radius:50%;display:grid;place-items:center;text-align:center;color:#04110b;
+background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--c) 70%,#fff),var(--c) 46%,color-mix(in srgb,var(--c) 40%,#000));
+box-shadow:0 0 80px color-mix(in srgb,var(--c) 55%,transparent),inset 0 -10px 30px rgba(0,0,0,.25);animation:breathe 4s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(1.035)}}
+.lens b{display:block;font-size:36px;line-height:1}.lens span{font-size:14px;font-weight:600;opacity:.85}
+.big{text-align:center;font-size:23px;font-weight:700;margin:2px 0}
+.next{text-align:center;color:var(--mut);margin-bottom:18px}.next em{font-style:normal;color:var(--ink)}
+
+.card{background:var(--glass);border:1px solid var(--line);border-radius:24px;padding:16px;margin-bottom:12px;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+.card h2{font-size:15px;margin:0 0 12px;font-weight:600}
+.bar{position:relative;height:14px;border-radius:7px;background:rgba(52,211,153,.26);overflow:hidden}
+.bar i{position:absolute;top:0;bottom:0;animation:grow .8s var(--ease) both;transform-origin:left}
+@keyframes grow{from{transform:scaleX(0);opacity:0}}
+.bar u{position:absolute;top:-2px;bottom:-2px;width:3px;background:#fff;box-shadow:0 0 10px #fff;border-radius:2px}
+.tk{display:flex;justify-content:space-between;color:var(--mut);font-size:11px;margin-top:6px}
+.row{display:flex;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}.row:first-of-type{border-top:0}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;background:var(--d)}
+.q{display:grid;gap:8px;padding:13px 0;border-top:1px solid var(--line)}.q:first-of-type{border-top:0}
+.q .t{display:flex;align-items:center;justify-content:space-between;font-weight:600}.q.me .t{color:var(--on)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pick{padding:17px;border-radius:20px;background:var(--glass);border:1px solid var(--line);font-size:20px;font-weight:700;text-align:left;display:flex;justify-content:space-between}
+.pick small{font-weight:500;color:var(--mut);font-size:12px;align-self:center}
+.pick.sel{background:color-mix(in srgb,var(--on) 22%,transparent);border-color:var(--on)}
+.sw{display:flex;justify-content:space-between;align-items:center;padding:4px 0}
+.tg{width:56px;height:34px;border-radius:17px;background:#2a3348;position:relative;transition:background .3s var(--ease),transform .18s;flex:none}
+.tg::after{content:"";position:absolute;top:3px;left:3px;width:28px;height:28px;border-radius:50%;background:#fff;transition:transform .35s var(--ease)}
+.tg.on{background:var(--on)}.tg.on::after{transform:translateX(22px)}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{padding:11px 15px;border-radius:15px;background:var(--glass);border:1px solid var(--line);display:flex;align-items:center;transition:background .3s,border-color .3s,transform .18s}
+.chip.on{border-color:var(--d);background:color-mix(in srgb,var(--d) 18%,transparent)}
+.btn{width:100%;padding:15px;border-radius:18px;background:var(--glass);border:1px solid var(--line);font-weight:600;margin-top:6px}
+nav{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);display:flex;padding:6px;border-radius:28px;
+background:rgba(14,20,36,.84);border:1px solid var(--line);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+nav .ind{position:absolute;top:6px;bottom:6px;left:6px;width:calc((100% - 12px)/4);border-radius:22px;background:rgba(255,255,255,.1);
+transform:translateX(calc(var(--i,0)*100%));transition:transform .45s var(--ease)}
+nav button{position:relative;flex:1;padding:9px 0 7px;font-size:11px;color:var(--mut);display:grid;gap:2px;justify-items:center;transition:color .3s,transform .18s}
+nav button span{font-size:20px;transition:transform .35s var(--ease)}nav button.on{color:var(--ink)}nav button.on span{transform:translateY(-1px) scale(1.12)}
+.toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 12px);transform:translate(-50%,-90px);opacity:0;background:#1b2540;border:1px solid var(--line);
+padding:11px 16px;border-radius:15px;transition:transform .45s var(--ease),opacity .3s;z-index:9;max-width:90%;text-align:center}.toast.on{transform:translate(-50%,0);opacity:1}
+.days{display:flex;gap:8px;overflow-x:auto;margin:8px -16px 6px;padding:2px 16px 6px;scrollbar-width:none}
+.days::-webkit-scrollbar{display:none}
+.dchip{flex:none;padding:9px 15px;border-radius:15px;background:var(--glass);border:1px solid var(--line);font-size:13px;color:var(--mut);white-space:nowrap}
+.dchip.on{color:var(--ink);border-color:var(--c);background:color-mix(in srgb,var(--c) 18%,transparent)}
+.dchip.nodata{opacity:.45;border-style:dashed}
+.hint{font-size:12px;color:var(--mut);padding:2px 0}
+body[data-v=notify] .days,body[data-v=queue] .days{display:none}
+.dh{text-align:center;margin:10px 0 16px}.dh b{display:block;font-size:30px;margin:2px 0}
+.stat{display:flex;gap:10px}.stat div{flex:1;background:var(--glass);border:1px solid var(--line);border-radius:20px;padding:13px;text-align:center}.stat b{display:block;font-size:20px}
+.lens span{display:block;max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 auto}
+body:not([data-v=home]) .pl-strip{display:none}
+.pl{transition:border-color .3s}.pl.act{border-color:var(--c)}
+.pl .top{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.pl input{flex:1;min-width:0;background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:14px;padding:11px 13px;color:var(--ink);font:inherit;font-weight:600;outline:0;transition:border-color .25s,background .25s}
+.pl input:focus{border-color:var(--c);background:rgba(255,255,255,.11)}
+.bell{width:46px;height:46px;border-radius:14px;background:var(--glass);border:1px solid var(--line);font-size:19px;flex:none}
+.trash{width:46px;height:46px;border-radius:14px;background:var(--glass);border:1px solid var(--line);font-size:18px;flex:none}
+.trash.ask{width:auto;padding:0 12px;font-size:13px;font-weight:600;background:color-mix(in srgb,var(--off) 32%,transparent);border-color:var(--off)}
+.qs{display:flex;flex-wrap:wrap;gap:8px}
+.qc{padding:9px 13px;border-radius:13px;background:var(--glass);border:1px solid var(--line);font-weight:600;font-size:14px}
+.qc.sel{background:color-mix(in srgb,var(--on) 24%,transparent);border-color:var(--on)}
+.empty{text-align:center;color:var(--mut);padding:30px 14px}.empty b{display:block;color:var(--ink);margin-bottom:6px}
+.sk{height:96px;border-radius:24px;margin-bottom:12px;background:linear-gradient(100deg,rgba(255,255,255,.04) 30%,rgba(255,255,255,.1) 50%,rgba(255,255,255,.04) 70%) 0 0/300% 100%;animation:sh 1.4s linear infinite}
+.sk.t{height:230px}@keyframes sh{to{background-position:-300% 0}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body data-v="home">
+<header><div><h1>МАЯК</h1><div class="sub" id="upd">Завантаження…</div></div><button class="ref" id="ref" aria-label="Оновити">↻</button></header>
+<div class="days pl-strip" id="places"></div>
+<div class="days" id="days"></div>
+<section class="view on" id="v-home"></section>
+<section class="view" id="v-all"></section>
+<section class="view" id="v-notify"></section>
+<section class="view" id="v-queue"></section>
+<nav><i class="ind"></i>
+<button data-v="home" class="on"><span>💡</span>Моя черга</button>
+<button data-v="all"><span>🗓</span>Всі черги</button>
+<button data-v="notify"><span>🔔</span>Сповіщення</button>
+<button data-v="queue"><span>📌</span>Місця</button>
+</nav>
+<div class="toast" id="toast"></div>
+
+<script>
+/* Сторінка лежить на GitHub Pages: дані беруться з Apps Script. Якщо перерозгорнете скрипт з новою версією/URL — змініть адресу тут (має закінчуватись на /exec) */
+const API='https://script.google.com/macros/s/AKfycbwdNQB69yEo_lMfWlBf8xX4L3BiTT1NvhWcS8HUeONNPCHshIdc_T8IzGWMHL2sClAqVg/exec';
+const $=s=>document.querySelector(s),VIEWS=['home','all','notify','queue'];
+const COL={on:'#34d399',maybe:'#fbbf24',off:'#f87171',hist:'#818cf8'};
+const TXT={on:'Світло є',maybe:'Можливо є',off:'Світла немає'};
+const tg=window.Telegram&&Telegram.WebApp;
+let initData='',D=null,pend=0,V={},viewDay=null,cache={},delAsk=null;
+const live=()=>!!D&&viewDay===D.today;
+const pn=()=>D.cfg.p[D.cfg.a].t;
+const cn=t=>String(t||'').replace(/[<>&"'`\\]/g,'').replace(/\s+/g,' ').trim().slice(0,20);
+
+function nowMin(){const p=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
+ const g=t=>+p.find(x=>x.type===t).value;return g('hour')*60+g('minute')}
+const hm=m=>('0'+Math.floor(m/60)%24).slice(-2)+':'+('0'+m%60).slice(-2);
+const st=(q,m)=>(V[q]||[])[Math.floor(m/30)%48]||'on';
+function runsS(s){const o=[];let a=0;for(let i=1;i<=48;i++){if(i===48||s[i]!==s[a]){if(s[a]&&s[a]!=='on')o.push([a*30,i*30,s[a]]);a=i}}return o}
+function runs(q){return runsS(V[q]||[])}
+function nextChange(q){const m=nowMin(),c=st(q,m);for(let i=1;i<=1440;i++){const x=st(q,(m+i)%1440);if(x!==c)return{in:i,to:x,at:(m+i)%1440}}return null}
+const dur=m=>((m>=60?Math.floor(m/60)+' год ':'')+(m%60?m%60+' хв':'')).trim()||'0 хв';
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),2800)}
+function buzz(){try{tg&&tg.HapticFeedback.impactOccurred('light')}catch(e){}}
+const setC=c=>document.documentElement.style.setProperty('--c',COL[c]);
+
+function bar(q){return barS(V[q]||[])}
+function barS(s){const m=nowMin();return `<div class="bar">${runsS(s).map(x=>`<i style="left:${x[0]/14.4}%;width:${(x[1]-x[0])/14.4}%;background:${COL[x[2]]}"></i>`).join('')}${live()?`<u style="left:${m/14.4}%"></u>`:''}</div><div class="tk"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>`}
+
+function cmpCard(q){if(!live()||!D.cmp||!D.cmp.old[q]||!D.cmp.new[q])return '';
+ const a=D.cmp.old[q],b=D.cmp.new[q];if(JSON.stringify(a)===JSON.stringify(b))return '';
+ const t=new Date(D.cmp.at).toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Kyiv'});
+ return `<div class="card"><h2>Графік змінився о ${t}</h2><div class="sub" style="margin-bottom:6px">⏪ Було</div>${barS(a)}<div class="sub" style="margin:14px 0 6px">⏩ Стало</div>${barS(b)}</div>`}
+function home(){
+ const q=D.cfg.q;
+ if(!q){setC('on');return `<div class="card empty"><b>Черга не обрана</b>Оберіть свою чергу, щоб бачити статус світла й графік.<button class="btn" data-v="queue">Обрати чергу</button></div>`}
+ if(!live())return past(q);
+ const m=nowMin(),c=st(q,m),n=nextChange(q),list=runs(q);setC(c);
+ return `<div class="lh"><div class="beam"></div><div class="ring"></div><div class="ring b"></div><div class="lens"><div><b>${q}</b><span>${pn()}</span></div></div></div>
+ <div class="big">${TXT[c]}</div>
+ <div class="next">${n?`${n.to==='on'?'Увімкнуть':'Зміниться'} через <em>${dur(n.in)}</em> · о ${hm(n.at)}`:'Без змін до кінця доби'}</div>
+ <div class="card"><h2>Сьогодні</h2>${bar(q)}</div>
+ ${cmpCard(q)}
+ <div class="card"><h2>Відключення</h2>${list.length?list.map(x=>`<div class="row"><span><i class="dot" style="--d:${COL[x[2]]}"></i>${hm(x[0])} – ${hm(x[1])}</span><span class="sub">${TXT[x[2]]}</span></div>`).join(''):'<div class="sub">Без відключень 🎉</div>'}</div>`}
+const mins=(q,s)=>runs(q).filter(x=>x[2]===s).reduce((a,x)=>a+x[1]-x[0],0);
+const dayLab=d=>new Date(d+'T12:00:00Z').toLocaleDateString('uk-UA',{weekday:'short',day:'2-digit',month:'2-digit',timeZone:'UTC'});
+function past(q){setC('hist');const list=runs(q);
+ return `<div class="dh"><div class="sub">Графік за</div><b>${dayLab(viewDay)}</b><div class="sub">${pn()} · черга ${q}</div></div>
+ <div class="stat"><div><b>${dur(mins(q,'off'))}</b><span class="sub">без світла</span></div><div><b>${dur(mins(q,'maybe'))}</b><span class="sub">можливо є</span></div></div>
+ <div class="card" style="margin-top:12px"><h2>Доба</h2>${bar(q)}</div>
+ <div class="card"><h2>Відключення</h2>${list.length?list.map(x=>`<div class="row"><span><i class="dot" style="--d:${COL[x[2]]}"></i>${hm(x[0])} – ${hm(x[1])}</span><span class="sub">${TXT[x[2]]}</span></div>`).join(''):'<div class="sub">Без відключень 🎉</div>'}</div>`}
+const who=q=>D.cfg.p.filter(x=>x.q===q).map(x=>x.t);
+function all(){const m=nowMin();return `<div class="card">${D.list.map(q=>`<div class="q ${who(q).length?'me':''}"><div class="t"><span>Черга ${q}${who(q).length?' · '+who(q).join(', '):''}</span>${live()?`<span><i class="dot" style="--d:${COL[st(q,m)]}"></i><span class="sub">${TXT[st(q,m)]}</span></span>`:`<span class="sub">${dur(mins(q,'off'))} без світла</span>`}</div>${bar(q)}</div>`).join('')}</div>`}
+function notify(){const c=D.cfg,K=['on','maybe','off'];
+ return `<div class="card"><div class="sw"><div><b>Сповіщення</b><div class="sub">${D.cfg.p.some(x=>x.q)?'По всіх місцях із чергою · 🔔/🔕 — на вкладці «Місця»':'Спочатку оберіть чергу для місця'}</div></div><div class="tg ${c.n?'on':''}" id="tgon"></div></div></div>
+ <div class="card"><h2>Про що повідомляти</h2><div class="chips"><div class="chip ${K.every(k=>c.c[k])?'on':''}" style="--d:#fff" data-c="all">Усі</div>
+ ${K.map(k=>`<div class="chip ${c.c[k]?'on':''}" style="--d:${COL[k]}" data-c="${k}"><i class="dot" style="--d:${COL[k]}"></i>${TXT[k]}</div>`).join('')}</div></div>
+ <div class="card"><div class="sw"><div><b>Пости каналу Обленерго</b><div class="sub">Одразу, коли виходить новий графік</div></div><div class="tg ${c.ch?'on':''}" id="tgch"></div></div></div>
+ <button class="btn" id="test">Надіслати тестове сповіщення</button>`}
+function queue(){const n=D.cfg.p.length;return D.cfg.p.map((x,i)=>`<div class="card pl ${i===D.cfg.a?'act':''}"><div class="top"><input data-i="${i}" data-name value="${x.t}" maxlength="20" aria-label="Назва місця"><button class="bell" data-bell="${i}" aria-label="Сповіщення">${x.m?'🔕':'🔔'}</button>${n>1?(delAsk===i?`<button class="trash ask" data-del="${i}">Видалити?</button>`:`<button class="trash" data-del="${i}" aria-label="Видалити місце">🗑</button>`):''}</div>
+ <div class="qs">${D.list.map(q=>`<button class="qc ${x.q===q?'sel':''}" data-i="${i}" data-q="${q}">${q}</button>`).join('')}</div>
+ ${i===D.cfg.a?'<div class="sub" style="margin-top:12px">✅ Показується на головній</div>':`<button class="btn" data-show="${i}">Показати на головній</button>`}</div>`).join('')+(n<5?`<button class="btn" data-add="1">➕ Додати місце (${n}/5)</button>`:'<div class="sub" style="text-align:center;padding:8px">Максимум 5 місць</div>')}
+
+function render(){
+ if(!D)return;
+ if(document.activeElement&&document.activeElement.tagName==='INPUT')return;
+ if(!viewDay||(!live()&&!cache[viewDay]))viewDay=D.today;
+ V=live()?D.queues:cache[viewDay];
+ $('#v-home').innerHTML=home();$('#v-all').innerHTML=all();$('#v-notify').innerHTML=notify();$('#v-queue').innerHTML=queue();
+ $('#upd').textContent=live()?'Оновлено '+new Date(D.updated).toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Kyiv'}):'Архів · '+dayLab(viewDay);
+ renderDays();renderPlaces();
+}
+function renderPlaces(){const el=$('#places'),sl=el.scrollLeft;
+ el.innerHTML=D.cfg.p.map((x,i)=>`<button class="dchip ${i===D.cfg.a?'on':''}" data-pl="${i}">${x.t}${x.q?'':' · —'}</button>`).join('')+(D.cfg.p.length<5?'<button class="dchip add" data-add="1">＋</button>':'');el.scrollLeft=sl}
+function addPlace(){if(D.cfg.p.length>=5)return toast('Максимум 5 місць');
+ D.cfg.p.push({t:'Місце '+(D.cfg.p.length+1),q:null,m:false});D.cfg.a=D.cfg.p.length-1;D.cfg.q=null;buzz();render();go('queue');
+ setTimeout(()=>{const c=document.querySelectorAll('#v-queue .pl');if(c.length)c[c.length-1].scrollIntoView({behavior:'smooth',block:'center'})},150);call('addPlace')}
+function setActive(i){D.cfg.a=i;D.cfg.q=D.cfg.p[i].q;render();call('place',{i,act:1})}
+function renderDays(){const el=$('#days'),sl=el.scrollLeft;
+ if(D.days.length<2){el.innerHTML='<div class="hint">Минулі графіки зберігаються щодня — вчорашній з’явиться завтра.</div>';return}
+ const y=new Date(D.today+'T12:00:00Z');y.setUTCDate(y.getUTCDate()-1);const yd=y.toISOString().slice(0,10);
+ el.innerHTML=D.days.map(d=>`<button class="dchip ${d===viewDay?'on':''} ${D.have.includes(d)?'':'nodata'}" data-day="${d}">${d===D.today?'Сьогодні':d===yd?'Вчора':dayLab(d)}</button>`).join('');el.scrollLeft=sl}
+function selectDay(d){if(d===viewDay)return;buzz();
+ if(d===D.today||cache[d]){viewDay=d;render();return}
+ pend++;spin();rpc('day',{day:d}).then(r=>{pend--;spin();if(!r.ok)return toast(r.error);cache[d]=r.queues;viewDay=d;render()}).catch(()=>{pend--;spin();toast('Немає зв’язку із сервером')})}
+function skeleton(){VIEWS.forEach(v=>$('#v-'+v).innerHTML='<div class="sk t"></div><div class="sk"></div><div class="sk"></div>')}
+function fail(msg){VIEWS.forEach(v=>$('#v-'+v).innerHTML=`<div class="card empty"><b>Не вдалося завантажити</b>${msg}<button class="btn" data-act="retry">Спробувати ще раз</button></div>`);$('#upd').textContent='Помилка'}
+function go(v){const cur=VIEWS.indexOf(v);document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));document.querySelector('nav').style.setProperty('--i',cur);document.body.dataset.v=v;buzz();window.scrollTo({top:0})}
+
+function rpc(a,p){return new Promise((ok,no)=>{
+ if(window.google&&google.script&&google.script.run)google.script.run.withSuccessHandler(ok).withFailureHandler(no).miniApi(initData,a,p);
+ else fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},redirect:'follow',body:JSON.stringify({mini:1,initData,action:a,p})}).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(ok,no)})}
+const spin=()=>$('#ref').classList.toggle('spin',pend>0);
+function call(a,p){pend++;spin();return rpc(a,p||{}).then(r=>{pend--;spin();if(!r.ok){toast(r.error);return}if(!pend){D=r;render()}}).catch(()=>{pend--;spin();toast('Немає зв’язку із сервером')})}
+const saveN=()=>{render();call('setNotify',{n:D.cfg.n,c:D.cfg.c,ch:D.cfg.ch})};
+
+document.addEventListener('click',e=>{
+ const t=e.target.closest('button,.tg,.chip');if(!t)return;
+ if(t.dataset.act==='retry'){skeleton();return start()}
+ if(t.dataset.v)return go(t.dataset.v);
+ if(t.dataset.day&&D)return selectDay(t.dataset.day);
+ if(t.id==='ref'){buzz();return D?call('refresh'):start()}
+ if(!D)return;
+ if(t.dataset.add!==undefined)return addPlace();
+ if(t.dataset.del!==undefined){const i=+t.dataset.del;if(D.cfg.p.length<2)return toast('Має лишитися хоча б одне місце');
+  if(delAsk===i){delAsk=null;D.cfg.p.splice(i,1);if(i<D.cfg.a)D.cfg.a--;else if(i===D.cfg.a)D.cfg.a=Math.min(D.cfg.a,D.cfg.p.length-1);D.cfg.q=D.cfg.p[D.cfg.a].q;buzz();render();return call('delPlace',{i})}
+  delAsk=i;buzz();render();setTimeout(()=>{if(delAsk===i){delAsk=null;render()}},4000);return}
+ if(t.dataset.pl!==undefined){const i=+t.dataset.pl;if(i!==D.cfg.a){buzz();setActive(i)}return}
+ if(t.dataset.bell!==undefined){const i=+t.dataset.bell;D.cfg.p[i].m=!D.cfg.p[i].m;buzz();render();return call('place',{i,m:D.cfg.p[i].m})}
+ if(t.dataset.show!==undefined){buzz();setActive(+t.dataset.show);return go('home')}
+ if(t.dataset.q){const i=+t.dataset.i,q=t.dataset.q;D.cfg.p[i].q=q;if(i===D.cfg.a)D.cfg.q=q;buzz();render();toast(D.cfg.p[i].t+': черга '+q);return call('place',{i,q})}
+ if(t.id==='tgch'){D.cfg.ch=!D.cfg.ch;buzz();return saveN()}
+ if(t.id==='tgon'){D.cfg.n=!D.cfg.n;buzz();return saveN()}
+ if(t.dataset.c){const k=t.dataset.c;if(k==='all')D.cfg.c={on:true,maybe:true,off:true};else D.cfg.c[k]=!D.cfg.c[k];buzz();return saveN()}
+ if(t.id==='test')return call('test').then(()=>toast('Тест надіслано в чат з ботом'));
+});
+
+/* initData із адреси: підтримує і закодований, і вже розкодований хеш */
+function extract(h){h=(h||'').replace(/^#/,'');const i=h.indexOf('tgWebAppData=');if(i<0)return '';
+ let v=h.slice(i+13);const j=v.search(/&tgWebApp[A-Za-z]+=/);if(j>=0)v=v.slice(0,j);
+ if(v.indexOf('&')<0&&/%26|%3D/i.test(v)){try{v=decodeURIComponent(v)}catch(e){}}return v}
+function start(){rpc('init',{}).then(r=>{if(!r.ok)return fail(r.error);D=r;render()}).catch(()=>fail('Немає зв’язку із сервером'))}
+document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-name]'))return;
+ const i=+el.dataset.i,t=cn(el.value)||D.cfg.p[i].t;el.value=t;D.cfg.p[i].t=t;call('place',{i,t})});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches&&e.target.matches('input[data-name]'))e.target.blur()});
+function boot(){
+ try{tg&&(tg.ready(),tg.expand(),tg.setHeaderColor('#070b14'),tg.setBackgroundColor('#070b14'))}catch(e){}
+ skeleton();initData=(tg&&tg.initData)||'';
+ if(initData)return start();
+ if(window.google&&google.script&&google.script.url)google.script.url.getLocation(l=>{initData=extract(l.hash);start()});
+ else{initData=extract(location.hash);start()}
+}
+setInterval(()=>{if(D&&!pend)render()},60000);
+boot();
+</script>
+</body>
+</html>
