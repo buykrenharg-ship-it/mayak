@@ -97,6 +97,13 @@ body:not([data-v=home]) .pl-strip{display:none}
 .empty{text-align:center;color:var(--mut);padding:30px 14px}.empty b{display:block;color:var(--ink);margin-bottom:6px}
 .sk{height:96px;border-radius:24px;margin-bottom:12px;background:linear-gradient(100deg,rgba(255,255,255,.04) 30%,rgba(255,255,255,.1) 50%,rgba(255,255,255,.04) 70%) 0 0/300% 100%;animation:sh 1.4s linear infinite}
 .sk.t{height:230px}@keyframes sh{to{background-position:-300% 0}}
+.of{padding:12px 0;border-top:1px solid var(--line)}
+.ofh{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.ofh b{font-size:14px;font-weight:600}
+.seg{display:flex;gap:4px;padding:4px;border-radius:16px;background:rgba(255,255,255,.06)}
+.seg button{flex:1;padding:9px 2px;border-radius:12px;font-size:13px;color:var(--mut)}
+.seg button.on{background:color-mix(in srgb,var(--c) 28%,transparent);color:var(--ink)}
+.of input[type=range]{width:100%;margin:14px 0 0;accent-color:var(--c)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -167,10 +174,17 @@ function past(q){setC('hist');const list=runs(q);
  <div class="card"><h2>Відключення</h2>${list.length?list.map(x=>`<div class="row"><span><i class="dot" style="--d:${COL[x[2]]}"></i>${hm(x[0])} – ${hm(x[1])}</span><span class="sub">${TXT[x[2]]}</span></div>`).join(''):'<div class="sub">Без відключень 🎉</div>'}</div>`}
 const who=q=>D.cfg.p.filter(x=>x.q===q).map(x=>x.t);
 function all(){const m=nowMin();return `<div class="card">${D.list.map(q=>`<div class="q ${who(q).length?'me':''}"><div class="t"><span>Черга ${q}${who(q).length?' · '+who(q).join(', '):''}</span>${live()?`<span><i class="dot" style="--d:${COL[st(q,m)]}"></i><span class="sub">${TXT[st(q,m)]}</span></span>`:`<span class="sub">${dur(mins(q,'off'))} без світла</span>`}</div>${bar(q)}</div>`).join('')}</div>`}
+const ofl=v=>v===0?'вчасно':v<0?`за ${-v} хв до`:`через ${v} хв після`;
+function ofsCard(c){const o=c.o||(c.o={on:0,maybe:0,off:0});
+ return `<div class="card"><h2>Коли надсилати</h2><div class="sub" style="margin-bottom:4px">Раніше — до початку кольору, пізніше — після нього</div>${['on','maybe','off'].map(k=>{const v=o[k]||0;
+ return `<div class="of"><div class="ofh"><span><i class="dot" style="--d:${COL[k]}"></i>${TXT[k]}</span><b id="ol-${k}">${ofl(v)}</b></div>
+ <div class="seg"><button class="${v<0?'on':''}" data-od="${k}" data-dir="-1">⏪ Раніше</button><button class="${v===0?'on':''}" data-od="${k}" data-dir="0">Вчасно</button><button class="${v>0?'on':''}" data-od="${k}" data-dir="1">Пізніше ⏩</button></div>
+ ${v?`<input type="range" min="5" max="60" step="5" value="${Math.abs(v)}" data-ov="${k}" aria-label="Хвилини"><div class="tk"><span>5 хв</span><span>30 хв</span><span>1 год</span></div>`:''}</div>`}).join('')}</div>`}
 function notify(){const c=D.cfg,K=['on','maybe','off'];
  return `<div class="card"><div class="sw"><div><b>Сповіщення</b><div class="sub">${D.cfg.p.some(x=>x.q)?'По всіх місцях із чергою · 🔔/🔕 — на вкладці «Місця»':'Спочатку оберіть чергу для місця'}</div></div><div class="tg ${c.n?'on':''}" id="tgon"></div></div></div>
  <div class="card"><h2>Про що повідомляти</h2><div class="chips"><div class="chip ${K.every(k=>c.c[k])?'on':''}" style="--d:#fff" data-c="all">Усі</div>
  ${K.map(k=>`<div class="chip ${c.c[k]?'on':''}" style="--d:${COL[k]}" data-c="${k}"><i class="dot" style="--d:${COL[k]}"></i>${TXT[k]}</div>`).join('')}</div></div>
+ ${ofsCard(c)}
  <div class="card"><div class="sw"><div><b>Пости каналу Обленерго</b><div class="sub">Одразу, коли виходить новий графік</div></div><div class="tg ${c.ch?'on':''}" id="tgch"></div></div></div>
  <button class="btn" id="test">Надіслати тестове сповіщення</button>`}
 function queue(){const n=D.cfg.p.length;return D.cfg.p.map((x,i)=>`<div class="card pl ${i===D.cfg.a?'act':''}"><div class="top"><input data-i="${i}" data-name value="${x.t}" maxlength="20" aria-label="Назва місця"><button class="bell" data-bell="${i}" aria-label="Сповіщення">${x.m?'🔕':'🔔'}</button>${n>1?(delAsk===i?`<button class="trash ask" data-del="${i}">Видалити?</button>`:`<button class="trash" data-del="${i}" aria-label="Видалити місце">🗑</button>`):''}</div>
@@ -228,6 +242,7 @@ document.addEventListener('click',e=>{
  if(t.dataset.q){const i=+t.dataset.i,q=t.dataset.q;D.cfg.p[i].q=q;if(i===D.cfg.a)D.cfg.q=q;buzz();render();toast(D.cfg.p[i].t+': черга '+q);return call('place',{i,q})}
  if(t.id==='tgch'){D.cfg.ch=!D.cfg.ch;buzz();return saveN()}
  if(t.id==='tgon'){D.cfg.n=!D.cfg.n;buzz();return saveN()}
+ if(t.dataset.od){const k=t.dataset.od,d=+t.dataset.dir,o=D.cfg.o||(D.cfg.o={on:0,maybe:0,off:0}),v=o[k]||0;o[k]=d?d*(Math.abs(v)||15):0;buzz();render();return call('setOffsets',{o:o})}
  if(t.dataset.c){const k=t.dataset.c;if(k==='all')D.cfg.c={on:true,maybe:true,off:true};else D.cfg.c[k]=!D.cfg.c[k];buzz();return saveN()}
  if(t.id==='test')return call('test').then(()=>toast('Тест надіслано в чат з ботом'));
 });
@@ -240,6 +255,11 @@ function start(){rpc('init',{}).then(r=>{if(!r.ok)return fail(r.error);D=r;rende
 document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-name]'))return;
  const i=+el.dataset.i,t=cn(el.value)||D.cfg.p[i].t;el.value=t;D.cfg.p[i].t=t;call('place',{i,t})});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches&&e.target.matches('input[data-name]'))e.target.blur()});
+/* повзунок «хвилини» у картці «Коли надсилати» */
+document.addEventListener('input',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-ov]'))return;
+ const k=el.dataset.ov,o=D.cfg.o;o[k]=(o[k]<0?-1:1)*(+el.value);$('#ol-'+k).textContent=ofl(o[k])});
+document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-ov]'))return;
+ el.blur();buzz();call('setOffsets',{o:D.cfg.o})});
 function boot(){
  try{tg&&(tg.ready(),tg.expand(),tg.setHeaderColor('#070b14'),tg.setBackgroundColor('#070b14'))}catch(e){}
  skeleton();initData=(tg&&tg.initData)||'';
