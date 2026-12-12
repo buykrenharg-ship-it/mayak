@@ -97,6 +97,7 @@ body:not([data-v=home]) .pl-strip{display:none}
 .empty{text-align:center;color:var(--mut);padding:30px 14px}.empty b{display:block;color:var(--ink);margin-bottom:6px}
 .sk{height:96px;border-radius:24px;margin-bottom:12px;background:linear-gradient(100deg,rgba(255,255,255,.04) 30%,rgba(255,255,255,.1) 50%,rgba(255,255,255,.04) 70%) 0 0/300% 100%;animation:sh 1.4s linear infinite}
 .sk.t{height:230px}@keyframes sh{to{background-position:-300% 0}}
+.clk{font-size:13px;font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums;margin-bottom:2px}
 .of{padding:12px 0;border-top:1px solid var(--line)}
 .ofh{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
 .ofh b{font-size:14px;font-weight:600}
@@ -108,7 +109,7 @@ body:not([data-v=home]) .pl-strip{display:none}
 </style>
 </head>
 <body data-v="home">
-<header><div><h1>МАЯК</h1><div class="sub" id="upd">Завантаження…</div></div><button class="ref" id="ref" aria-label="Оновити">↻</button></header>
+<header><div><div class="clk">🕒 <span id="clk">--:--</span> · Миколаїв</div><h1>МАЯК</h1><div class="sub" id="upd">Завантаження…</div></div><button class="ref" id="ref" aria-label="Оновити">↻</button></header>
 <div class="days pl-strip" id="places"></div>
 <div class="days" id="days"></div>
 <section class="view on" id="v-home"></section>
@@ -218,11 +219,13 @@ function fail(msg){VIEWS.forEach(v=>$('#v-'+v).innerHTML=`<div class="card empty
 function go(v){const cur=VIEWS.indexOf(v);document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));document.querySelector('nav').style.setProperty('--i',cur);document.body.dataset.v=v;buzz();window.scrollTo({top:0})}
 
-function rpc(a,p){return new Promise((ok,no)=>{
+let RQ=Promise.resolve();
+function rpc(a,p){const run=()=>rpc1(a,p),r=RQ.then(run,run);RQ=r.catch(()=>{});return r}
+function rpc1(a,p){return new Promise((ok,no)=>{
  if(window.google&&google.script&&google.script.run)google.script.run.withSuccessHandler(ok).withFailureHandler(no).miniApi(initData,a,p);
  else fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},redirect:'follow',body:JSON.stringify({mini:1,initData,action:a,p})}).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(ok,no)})}
 const spin=()=>$('#ref').classList.toggle('spin',pend>0);
-function call(a,p){pend++;spin();return rpc(a,p||{}).then(r=>{pend--;spin();if(!r.ok){toast(r.error);return}if(!pend){D=r;render()}}).catch(()=>{pend--;spin();toast('Немає зв’язку із сервером')})}
+function call(a,p){pend++;spin();return rpc(a,p||{}).then(r=>{pend--;spin();if(!r.ok){toast(r.error);return}if(!pend){const lo=D&&D.cfg&&D.cfg.o;D=r;if(lo)D.cfg.o=lo;render()}}).catch(()=>{pend--;spin();toast('Немає зв’язку із сервером')})}
 const saveN=()=>{render();call('setNotify',{n:D.cfg.n,c:D.cfg.c,ch:D.cfg.ch})};
 
 document.addEventListener('click',e=>{
@@ -242,7 +245,7 @@ document.addEventListener('click',e=>{
  if(t.dataset.q){const i=+t.dataset.i,q=t.dataset.q;D.cfg.p[i].q=q;if(i===D.cfg.a)D.cfg.q=q;buzz();render();toast(D.cfg.p[i].t+': черга '+q);return call('place',{i,q})}
  if(t.id==='tgch'){D.cfg.ch=!D.cfg.ch;buzz();return saveN()}
  if(t.id==='tgon'){D.cfg.n=!D.cfg.n;buzz();return saveN()}
- if(t.dataset.od){const k=t.dataset.od,d=+t.dataset.dir,o=D.cfg.o||(D.cfg.o={on:0,maybe:0,off:0}),v=o[k]||0;o[k]=d?d*(Math.abs(v)||15):0;buzz();render();return call('setOffsets',{o:o})}
+ if(t.dataset.od){const k=t.dataset.od,d=+t.dataset.dir,o=D.cfg.o||(D.cfg.o={on:0,maybe:0,off:0}),v=o[k]||0;o[k]=d?d*(Math.abs(v)||15):0;buzz();render();return call('setOffsets',{o:Object.assign({},o)})}
  if(t.dataset.c){const k=t.dataset.c;if(k==='all')D.cfg.c={on:true,maybe:true,off:true};else D.cfg.c[k]=!D.cfg.c[k];buzz();return saveN()}
  if(t.id==='test')return call('test').then(()=>toast('Тест надіслано в чат з ботом'));
 });
@@ -257,9 +260,13 @@ document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches&&e.target.matches('input[data-name]'))e.target.blur()});
 /* повзунок «хвилини» у картці «Коли надсилати» */
 document.addEventListener('input',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-ov]'))return;
- const k=el.dataset.ov,o=D.cfg.o;o[k]=(o[k]<0?-1:1)*(+el.value);$('#ol-'+k).textContent=ofl(o[k])});
+ const k=el.dataset.ov,o=D.cfg.o;o[k]=(o[k]<0?-1:1)*(+el.value);$('#ol-'+k).textContent=ofl(o[k]);clearTimeout(saveO.t);saveO.t=setTimeout(saveO,700)});
+function saveO(){clearTimeout(saveO.t);if(D)call('setOffsets',{o:Object.assign({},D.cfg.o)})}
 document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-ov]'))return;
- el.blur();buzz();call('setOffsets',{o:D.cfg.o})});
+ el.blur();buzz();saveO()});
+const kt=()=>new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
+function tickClk(){$('#clk').textContent=kt()}
+setInterval(tickClk,5000);tickClk();
 function boot(){
  try{tg&&(tg.ready(),tg.expand(),tg.setHeaderColor('#070b14'),tg.setBackgroundColor('#070b14'))}catch(e){}
  skeleton();initData=(tg&&tg.initData)||'';
