@@ -17,6 +17,7 @@ h1{font-size:20px;margin:0;letter-spacing:.5px;font-weight:700}
 .sub{color:var(--mut);font-size:13px}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;transition:transform .18s var(--ease),background .25s,border-color .25s}
 button:active,.chip:active,.tg:active{transform:scale(.95)}
+[hidden]{display:none!important}
 .ref{width:40px;height:40px;border-radius:50%;background:var(--glass);border:1px solid var(--line);font-size:19px}
 .ref.spin{animation:sp .8s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
 
@@ -105,6 +106,9 @@ body:not([data-v=home]) .pl-strip{display:none}
 .seg button{flex:1;padding:9px 2px;border-radius:12px;font-size:13px;color:var(--mut)}
 .seg button.on{background:color-mix(in srgb,var(--c) 28%,transparent);color:var(--ink)}
 .of input[type=range]{width:100%;margin:14px 0 0;accent-color:var(--c)}
+.ex{margin-top:8px}.ex:empty{display:none}
+.btn.save{margin-top:14px;background:color-mix(in srgb,var(--on) 26%,transparent);border-color:var(--on)}
+.btn.dis{opacity:.5;background:var(--glass);border-color:var(--line)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -127,11 +131,12 @@ body:not([data-v=home]) .pl-strip{display:none}
 <script>
 /* Сторінка лежить на GitHub Pages: дані беруться з Apps Script. Якщо перерозгорнете скрипт з новою версією/URL — змініть адресу тут (має закінчуватись на /exec) */
 const API='https://script.google.com/macros/s/AKfycbwdNQB69yEo_lMfWlBf8xX4L3BiTT1NvhWcS8HUeONNPCHshIdc_T8IzGWMHL2sClAqVg/exec';
+const SITE='https://off.energy.mk.ua/';
 const $=s=>document.querySelector(s),VIEWS=['home','all','notify','queue'];
 const COL={on:'#34d399',maybe:'#fbbf24',off:'#f87171',hist:'#818cf8'};
 const TXT={on:'Світло є',maybe:'Можливо є',off:'Світла немає'};
 const tg=window.Telegram&&Telegram.WebApp;
-let initData='',D=null,pend=0,V={},viewDay=null,cache={},delAsk=null;
+let initData='',D=null,DR=null,pend=0,V={},viewDay=null,cache={},delAsk=null;
 const live=()=>!!D&&viewDay===D.today;
 const pn=()=>D.cfg.p[D.cfg.a].t;
 const cn=t=>String(t||'').replace(/[<>&"'`\\]/g,'').replace(/\s+/g,' ').trim().slice(0,20);
@@ -175,20 +180,45 @@ function past(q){setC('hist');const list=runs(q);
  <div class="card"><h2>Відключення</h2>${list.length?list.map(x=>`<div class="row"><span><i class="dot" style="--d:${COL[x[2]]}"></i>${hm(x[0])} – ${hm(x[1])}</span><span class="sub">${TXT[x[2]]}</span></div>`).join(''):'<div class="sub">Без відключень 🎉</div>'}</div>`}
 const who=q=>D.cfg.p.filter(x=>x.q===q).map(x=>x.t);
 function all(){const m=nowMin();return `<div class="card">${D.list.map(q=>`<div class="q ${who(q).length?'me':''}"><div class="t"><span>Черга ${q}${who(q).length?' · '+who(q).join(', '):''}</span>${live()?`<span><i class="dot" style="--d:${COL[st(q,m)]}"></i><span class="sub">${TXT[st(q,m)]}</span></span>`:`<span class="sub">${dur(mins(q,'off'))} без світла</span>`}</div>${bar(q)}</div>`).join('')}</div>`}
-const ofl=v=>v===0?'вчасно':v<0?`за ${-v} хв до`:`через ${v} хв після`;
-function ofsCard(c){const o=c.o||(c.o={on:0,maybe:0,off:0});
- return `<div class="card"><h2>Коли надсилати</h2><div class="sub" style="margin-bottom:4px">Раніше — до початку кольору, пізніше — після нього</div>${['on','maybe','off'].map(k=>{const v=o[k]||0;
+
+/* ---- час сповіщень: чернетка (DR) + кнопка «Зберегти» ---- */
+const fm=n=>n===60?'1 год':n+' хв';
+const ofl=v=>v===0?'вчасно':v<0?`на ${fm(-v)} раніше`:`на ${fm(v)} пізніше`;
+const savedO=()=>{const o=(D&&D.cfg&&D.cfg.o)||{};return{on:o.on||0,maybe:o.maybe||0,off:o.off||0}};
+const draftO=()=>DR||savedO();
+const dirtyO=()=>{if(!DR)return false;const s=savedO();return ['on','maybe','off'].some(k=>DR[k]!==s[k])};
+const hmf=x=>hm(((x%1440)+1440)%1440)+(x<0?' (вчора)':x>=1440?' (завтра)':'');
+/* приклад: найближчий початок кольору k і коли за цим налаштуванням прийде повідомлення */
+function ofEx(k,v){if(!live()||!D.cfg.q)return '';const m=nowMin(),q=D.cfg.q;
+ for(let t=m+1;t<1440;t++){if(st(q,t)===k&&st(q,t-1)!==k){const f=t+v;if(f>m)return v===0?`Найближче: о ${hm(t)}`:`Найближче: початок о ${hm(t)} → повідомлення о ${hmf(f)}`}}
+ return ''}
+function ofsCard(){const o=draftO(),dr=dirtyO();
+ return `<div class="card"><h2>Коли надсилати</h2><div class="sub" style="margin-bottom:4px">Раніше — повідомлення прийде до початку кольору, пізніше — після нього. Зміни діють після кнопки «Зберегти».</div>${['on','maybe','off'].map(k=>{const v=o[k]||0;
  return `<div class="of"><div class="ofh"><span><i class="dot" style="--d:${COL[k]}"></i>${TXT[k]}</span><b id="ol-${k}">${ofl(v)}</b></div>
  <div class="seg"><button class="${v<0?'on':''}" data-od="${k}" data-dir="-1">⏪ Раніше</button><button class="${v===0?'on':''}" data-od="${k}" data-dir="0">Вчасно</button><button class="${v>0?'on':''}" data-od="${k}" data-dir="1">Пізніше ⏩</button></div>
- ${v?`<input type="range" min="5" max="60" step="5" value="${Math.abs(v)}" data-ov="${k}" aria-label="Хвилини"><div class="tk"><span>5 хв</span><span>30 хв</span><span>1 год</span></div>`:''}</div>`}).join('')}</div>`}
+ ${v?`<input type="range" min="5" max="60" step="5" value="${Math.abs(v)}" data-ov="${k}" aria-label="Хвилини"><div class="tk"><span>5 хв</span><span>30 хв</span><span>1 год</span></div>`:''}
+ <div class="sub ex" id="oe-${k}">${ofEx(k,v)}</div></div>`}).join('')}
+ <button class="btn save ${dr?'':'dis'}" id="osave">${dr?'💾 Зберегти зміни':'✓ Збережено'}</button><button class="btn" id="ocancel" ${dr?'':'hidden'}>Скасувати зміни</button></div>`}
+function refreshSave(){const dr=dirtyO(),b=$('#osave'),c=$('#ocancel');
+ if(b){b.classList.toggle('dis',!dr);b.textContent=dr?'💾 Зберегти зміни':'✓ Збережено'}if(c)c.hidden=!dr}
+function saveOfs(){if(!D||!dirtyO()||saveOfs.b)return;saveOfs.b=1;const o=Object.assign({},DR);pend++;spin();
+ rpc('setOffsets',{o}).then(r=>{pend--;spin();saveOfs.b=0;
+  if(!r||!r.ok){toast((r&&r.error)||'Не вдалося зберегти');return}
+  if(!pend&&r.cfg&&r.list)D=r;D.cfg.o=o;DR=null;
+  try{localStorage.setItem('mayak_o',JSON.stringify(o))}catch(e){}
+  render();toast('✅ Час сповіщень збережено')})
+ .catch(()=>{pend--;spin();saveOfs.b=0;toast('Немає зв’язку — зміни не збережено')})}
+
 function notify(){const c=D.cfg,K=['on','maybe','off'];
  return `<div class="card"><div class="sw"><div><b>Сповіщення</b><div class="sub">${D.cfg.p.some(x=>x.q)?'По всіх місцях із чергою · 🔔/🔕 — на вкладці «Місця»':'Спочатку оберіть чергу для місця'}</div></div><div class="tg ${c.n?'on':''}" id="tgon"></div></div></div>
  <div class="card"><h2>Про що повідомляти</h2><div class="chips"><div class="chip ${K.every(k=>c.c[k])?'on':''}" style="--d:#fff" data-c="all">Усі</div>
  ${K.map(k=>`<div class="chip ${c.c[k]?'on':''}" style="--d:${COL[k]}" data-c="${k}"><i class="dot" style="--d:${COL[k]}"></i>${TXT[k]}</div>`).join('')}</div></div>
- ${ofsCard(c)}
+ ${ofsCard()}
  <div class="card"><div class="sw"><div><b>Пости каналу Обленерго</b><div class="sub">Одразу, коли виходить новий графік</div></div><div class="tg ${c.ch?'on':''}" id="tgch"></div></div></div>
  <button class="btn" id="test">Надіслати тестове сповіщення</button>`}
-function queue(){const n=D.cfg.p.length;return D.cfg.p.map((x,i)=>`<div class="card pl ${i===D.cfg.a?'act':''}"><div class="top"><input data-i="${i}" data-name value="${x.t}" maxlength="20" aria-label="Назва місця"><button class="bell" data-bell="${i}" aria-label="Сповіщення">${x.m?'🔕':'🔔'}</button>${n>1?(delAsk===i?`<button class="trash ask" data-del="${i}">Видалити?</button>`:`<button class="trash" data-del="${i}" aria-label="Видалити місце">🗑</button>`):''}</div>
+function queue(){const n=D.cfg.p.length;
+ const find=`<div class="card"><h2>Не знаєте свою чергу?</h2><div class="sub" style="margin-bottom:10px">Введіть адресу на сайті Миколаївобленерго — там покажуть, до якої черги вона належить. Потім оберіть цю чергу нижче.</div><button class="btn" data-link="${SITE}">🔎 Визначити чергу за адресою</button></div>`;
+ return find+D.cfg.p.map((x,i)=>`<div class="card pl ${i===D.cfg.a?'act':''}"><div class="top"><input data-i="${i}" data-name value="${x.t}" maxlength="20" aria-label="Назва місця"><button class="bell" data-bell="${i}" aria-label="Сповіщення">${x.m?'🔕':'🔔'}</button>${n>1?(delAsk===i?`<button class="trash ask" data-del="${i}">Видалити?</button>`:`<button class="trash" data-del="${i}" aria-label="Видалити місце">🗑</button>`):''}</div>
  <div class="qs">${D.list.map(q=>`<button class="qc ${x.q===q?'sel':''}" data-i="${i}" data-q="${q}">${q}</button>`).join('')}</div>
  ${i===D.cfg.a?'<div class="sub" style="margin-top:12px">✅ Показується на головній</div>':`<button class="btn" data-show="${i}">Показати на головній</button>`}</div>`).join('')+(n<5?`<button class="btn" data-add="1">➕ Додати місце (${n}/5)</button>`:'<div class="sub" style="text-align:center;padding:8px">Максимум 5 місць</div>')}
 
@@ -216,7 +246,8 @@ function selectDay(d){if(d===viewDay)return;buzz();
  pend++;spin();rpc('day',{day:d}).then(r=>{pend--;spin();if(!r.ok)return toast(r.error);cache[d]=r.queues;viewDay=d;render()}).catch(()=>{pend--;spin();toast('Немає зв’язку із сервером')})}
 function skeleton(){VIEWS.forEach(v=>$('#v-'+v).innerHTML='<div class="sk t"></div><div class="sk"></div><div class="sk"></div>')}
 function fail(msg){VIEWS.forEach(v=>$('#v-'+v).innerHTML=`<div class="card empty"><b>Не вдалося завантажити</b>${msg}<button class="btn" data-act="retry">Спробувати ще раз</button></div>`);$('#upd').textContent='Помилка'}
-function go(v){const cur=VIEWS.indexOf(v);document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));
+function go(v){if(D&&document.body.dataset.v==='notify'&&v!=='notify'&&dirtyO())toast('Час сповіщень не збережено — поверніться й натисніть «Зберегти»');
+ const cur=VIEWS.indexOf(v);document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));document.querySelector('nav').style.setProperty('--i',cur);document.body.dataset.v=v;buzz();window.scrollTo({top:0})}
 
 let RQ=Promise.resolve();
@@ -232,6 +263,7 @@ document.addEventListener('click',e=>{
  const t=e.target.closest('button,.tg,.chip');if(!t)return;
  if(t.dataset.act==='retry'){skeleton();return start()}
  if(t.dataset.v)return go(t.dataset.v);
+ if(t.dataset.link){buzz();const u=t.dataset.link;try{if(tg&&tg.openLink)tg.openLink(u);else window.open(u,'_blank')}catch(x){window.open(u,'_blank')}return}
  if(t.dataset.day&&D)return selectDay(t.dataset.day);
  if(t.id==='ref'){buzz();return D?call('refresh'):start()}
  if(!D)return;
@@ -245,7 +277,10 @@ document.addEventListener('click',e=>{
  if(t.dataset.q){const i=+t.dataset.i,q=t.dataset.q;D.cfg.p[i].q=q;if(i===D.cfg.a)D.cfg.q=q;buzz();render();toast(D.cfg.p[i].t+': черга '+q);return call('place',{i,q})}
  if(t.id==='tgch'){D.cfg.ch=!D.cfg.ch;buzz();return saveN()}
  if(t.id==='tgon'){D.cfg.n=!D.cfg.n;buzz();return saveN()}
- if(t.dataset.od){const k=t.dataset.od,d=+t.dataset.dir,o=D.cfg.o||(D.cfg.o={on:0,maybe:0,off:0}),v=o[k]||0;o[k]=d?d*(Math.abs(v)||15):0;buzz();render();return call('setOffsets',{o:Object.assign({},o)})}
+ /* «Раніше / Вчасно / Пізніше»: міняємо лише чернетку, на сервер іде після «Зберегти» */
+ if(t.dataset.od){const k=t.dataset.od,d=+t.dataset.dir;DR=DR||savedO();const v=DR[k]||0;DR[k]=d?d*(Math.abs(v)||15):0;buzz();return render()}
+ if(t.id==='osave'){buzz();return saveOfs()}
+ if(t.id==='ocancel'){DR=null;buzz();return render()}
  if(t.dataset.c){const k=t.dataset.c;if(k==='all')D.cfg.c={on:true,maybe:true,off:true};else D.cfg.c[k]=!D.cfg.c[k];buzz();return saveN()}
  if(t.id==='test')return call('test').then(()=>toast('Тест надіслано в чат з ботом'));
 });
@@ -254,16 +289,19 @@ document.addEventListener('click',e=>{
 function extract(h){h=(h||'').replace(/^#/,'');const i=h.indexOf('tgWebAppData=');if(i<0)return '';
  let v=h.slice(i+13);const j=v.search(/&tgWebApp[A-Za-z]+=/);if(j>=0)v=v.slice(0,j);
  if(v.indexOf('&')<0&&/%26|%3D/i.test(v)){try{v=decodeURIComponent(v)}catch(e){}}return v}
-function start(){rpc('init',{}).then(r=>{if(!r.ok)return fail(r.error);D=r;render()}).catch(()=>fail('Немає зв’язку із сервером'))}
+function start(){rpc('init',{}).then(r=>{if(!r.ok)return fail(r.error);D=r;
+ /* якщо сервер не віддав збережені зсуви — беремо останні збережені на цьому пристрої */
+ if(!D.cfg.o){try{const s=JSON.parse(localStorage.getItem('mayak_o')||'null');if(s)D.cfg.o=s}catch(e){}}
+ render()}).catch(()=>fail('Немає зв’язку із сервером'))}
 document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-name]'))return;
  const i=+el.dataset.i,t=cn(el.value)||D.cfg.p[i].t;el.value=t;D.cfg.p[i].t=t;call('place',{i,t})});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches&&e.target.matches('input[data-name]'))e.target.blur()});
-/* повзунок «хвилини» у картці «Коли надсилати» */
+/* повзунок «хвилини»: оновлює чернетку й підпис, на сервер не шле */
 document.addEventListener('input',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-ov]'))return;
- const k=el.dataset.ov,o=D.cfg.o;o[k]=(o[k]<0?-1:1)*(+el.value);$('#ol-'+k).textContent=ofl(o[k]);clearTimeout(saveO.t);saveO.t=setTimeout(saveO,700)});
-function saveO(){clearTimeout(saveO.t);if(D)call('setOffsets',{o:Object.assign({},D.cfg.o)})}
+ const k=el.dataset.ov;DR=DR||savedO();DR[k]=(DR[k]<0?-1:1)*(+el.value);
+ $('#ol-'+k).textContent=ofl(DR[k]);$('#oe-'+k).textContent=ofEx(k,DR[k]);refreshSave()});
 document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-ov]'))return;
- el.blur();buzz();saveO()});
+ el.blur();buzz();refreshSave()});
 const kt=()=>new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
 function tickClk(){$('#clk').textContent=kt()}
 setInterval(tickClk,5000);tickClk();
