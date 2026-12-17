@@ -225,13 +225,13 @@ function syncOfs(){rpcDirect('getOffsets',{}).then(r=>{if(r&&r.ok&&r.o&&D&&!DR){
 
 /* ---- пошук черги за адресою: дільниця → населений пункт → вулиця → будинок (дані сайту обленерго) ---- */
 const ADS=[['filii','Дільниця'],['ns','Населений пункт'],['street','Вулиця'],['dom','Будинок']];
-const adNew=()=>({open:false,step:0,sel:[],list:[],q:'',res:null,busy:false,err:'',target:null});
+const adNew=()=>({open:false,step:0,sel:[],list:[],q:'',res:null,busy:false,err:'',dbg:'',target:null});
 let AD=adNew();
-function adLoad(){const st=AD.step,my=AD;AD.busy=true;AD.err='';AD.list=[];AD.res=null;AD.q='';renderAddr();
+function adLoad(){const st=AD.step,my=AD;AD.busy=true;AD.err='';AD.dbg='';AD.list=[];AD.res=null;AD.q='';renderAddr();
  const p=st<4?{step:ADS[st][0],id:st?AD.sel[st-1].id:undefined}:{step:'queue',id:AD.sel[3].id};
  rpcDirect('addr',p).then(r=>{if(AD!==my||AD.step!==st)return;AD.busy=false;
   if(!r.ok)AD.err=r.error||'Помилка';
-  else if(st<4){AD.list=(r.items||[]).sort((a,b)=>a.name.localeCompare(b.name,'uk',{numeric:true}));if(!AD.list.length)AD.err='Список порожній'}
+  else if(st<4){AD.list=(r.items||[]).sort((a,b)=>a.name.localeCompare(b.name,'uk',{numeric:true}));if(!AD.list.length){AD.err='Список порожній';AD.dbg=r.dbg||''}}
   else AD.res=r.queues||[];
   renderAddr()}).catch(()=>{if(AD!==my||AD.step!==st)return;AD.busy=false;AD.err='Немає зв’язку із сервером';renderAddr()})}
 function adAct(a){buzz();
@@ -258,7 +258,7 @@ function addrCard(){
  const head=`<div class="adh"><h2>${st<4?`Крок ${st+1} з 4 · ${ADS[st][1]}`:'Результат'}</h2><button class="adx" data-ad="close" aria-label="Закрити">✕</button></div>${crumb?`<div class="adc">${crumb}</div>`:''}`;
  let body='';
  if(AD.busy)body='<div class="sub" style="padding:14px 0">Завантаження…</div>';
- else if(AD.err)body=`<div class="sub" style="padding:8px 0">⚠️ ${esc(AD.err)}</div><button class="btn" data-ad="retry">Спробувати ще раз</button><button class="btn" data-link="${SITE}">Відкрити сайт обленерго</button>`;
+ else if(AD.err)body=`<div class="sub" style="padding:8px 0">⚠️ ${esc(AD.err)}</div>${AD.dbg?`<div class="sub" style="font-size:11px;word-break:break-all;padding:0 0 8px">Відповідь сайту: ${esc(AD.dbg)}</div>`:''}<button class="btn" data-ad="retry">Спробувати ще раз</button><button class="btn" data-link="${SITE}">Відкрити сайт обленерго</button>`;
  else if(st<4)body=(AD.list.length>8?`<input class="adf" data-adf placeholder="Почніть вводити…" value="${esc(AD.q)}" autocomplete="off">`:'')+`<div class="adl" id="adl">${adList()}</div>`;
  else body=adResult();
  return `<div class="card">${head}${body}${st>0?'<button class="btn" data-ad="back">‹ Назад</button>':''}</div>`}
