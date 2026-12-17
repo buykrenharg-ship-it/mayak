@@ -224,6 +224,7 @@ function rpcDirect(a,p){return fetch(API,{method:'POST',headers:{'Content-Type':
 function syncOfs(){rpcDirect('getOffsets',{}).then(r=>{if(r&&r.ok&&r.o&&D&&!DR){D.cfg.o=r.o;try{localStorage.setItem('mayak_o',JSON.stringify(r.o))}catch(e){}render()}}).catch(()=>{})}
 
 /* ---- пошук черги за адресою: дільниця → населений пункт → вулиця → будинок (дані сайту обленерго) ---- */
+const STALE='Скрипт в Apps Script ще зі старою версією. Відкрийте Deploy → Manage deployments → ✏️ → Version: New version → Deploy (саме редагуйте наявне розгортання, а не створюйте нове).';
 const ADS=[['filii','Дільниця'],['ns','Населений пункт'],['street','Вулиця'],['dom','Будинок']];
 const adNew=()=>({open:false,step:0,sel:[],list:[],q:'',res:null,busy:false,err:'',dbg:'',target:null});
 let AD=adNew();
@@ -231,6 +232,7 @@ function adLoad(){const st=AD.step,my=AD;AD.busy=true;AD.err='';AD.dbg='';AD.lis
  const p=st<4?{step:ADS[st][0],id:st?AD.sel[st-1].id:undefined}:{step:'queue',id:AD.sel[3].id};
  rpcDirect('addr',p).then(r=>{if(AD!==my||AD.step!==st)return;AD.busy=false;
   if(!r.ok)AD.err=r.error||'Помилка';
+  else if(st<4&&!Array.isArray(r.items)||st===4&&!Array.isArray(r.queues))AD.err=STALE;
   else if(st<4){AD.list=(r.items||[]).sort((a,b)=>a.name.localeCompare(b.name,'uk',{numeric:true}));if(!AD.list.length){AD.err='Список порожній';AD.dbg=r.dbg||''}}
   else AD.res=r.queues||[];
   renderAddr()}).catch(()=>{if(AD!==my||AD.step!==st)return;AD.busy=false;AD.err='Немає зв’язку із сервером';renderAddr()})}
