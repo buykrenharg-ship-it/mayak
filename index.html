@@ -109,6 +109,14 @@ body:not([data-v=home]) .pl-strip{display:none}
 .ex{margin-top:8px}.ex:empty{display:none}
 .btn.save{margin-top:14px;background:color-mix(in srgb,var(--on) 26%,transparent);border-color:var(--on)}
 .btn.dis{opacity:.5;background:var(--glass);border-color:var(--line)}
+.adh{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}.adh h2{margin:0}
+.adx{width:34px;height:34px;border-radius:50%;background:var(--glass);border:1px solid var(--line);font-size:15px;flex:none}
+.adc{font-size:13px;color:var(--mut);margin:6px 0 10px}
+.adf{width:100%;background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:14px;padding:11px 13px;color:var(--ink);font:inherit;outline:0;margin-top:4px}
+.adf:focus{border-color:var(--c)}
+.adl{max-height:44vh;overflow-y:auto;margin-top:8px;-webkit-overflow-scrolling:touch}
+.adi{display:block;width:100%;text-align:left;padding:12px 14px;border-radius:14px;background:var(--glass);border:1px solid var(--line);margin-top:6px;font-weight:600}
+.adr{font-size:44px;font-weight:700;text-align:center;margin:10px 0 2px;color:var(--on)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -202,12 +210,59 @@ function ofsCard(){const o=draftO(),dr=dirtyO();
 function refreshSave(){const dr=dirtyO(),b=$('#osave'),c=$('#ocancel');
  if(b){b.classList.toggle('dis',!dr);b.textContent=dr?'💾 Зберегти зміни':'✓ Збережено'}if(c)c.hidden=!dr}
 function saveOfs(){if(!D||!dirtyO()||saveOfs.b)return;saveOfs.b=1;const o=Object.assign({},DR);pend++;spin();
- rpc('setOffsets',{o}).then(r=>{pend--;spin();saveOfs.b=0;
+ rpcDirect('setOffsets',{o}).then(r=>{pend--;spin();saveOfs.b=0;
   if(!r||!r.ok){toast((r&&r.error)||'Не вдалося зберегти');return}
-  if(!pend&&r.cfg&&r.list)D=r;D.cfg.o=o;DR=null;
+  D.cfg.o=r.o||o;DR=null;
   try{localStorage.setItem('mayak_o',JSON.stringify(o))}catch(e){}
   render();toast('✅ Час сповіщень збережено')})
  .catch(()=>{pend--;spin();saveOfs.b=0;toast('Немає зв’язку — зміни не збережено')})}
+
+/* ---- прямі запити до Apps Script (для часу сповіщень і пошуку адреси) ---- */
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function rpcDirect(a,p){return fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},redirect:'follow',body:JSON.stringify({mini:1,initData,action:a,p})}).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()})}
+/* збережені «раніше / пізніше» беремо із сервера (щоб бачити й зміни, зроблені в чаті) */
+function syncOfs(){rpcDirect('getOffsets',{}).then(r=>{if(r&&r.ok&&r.o&&D&&!DR){D.cfg.o=r.o;try{localStorage.setItem('mayak_o',JSON.stringify(r.o))}catch(e){}render()}}).catch(()=>{})}
+
+/* ---- пошук черги за адресою: дільниця → населений пункт → вулиця → будинок (дані сайту обленерго) ---- */
+const ADS=[['filii','Дільниця'],['ns','Населений пункт'],['street','Вулиця'],['dom','Будинок']];
+const adNew=()=>({open:false,step:0,sel:[],list:[],q:'',res:null,busy:false,err:'',target:null});
+let AD=adNew();
+function adLoad(){const st=AD.step,my=AD;AD.busy=true;AD.err='';AD.list=[];AD.res=null;AD.q='';renderAddr();
+ const p=st<4?{step:ADS[st][0],id:st?AD.sel[st-1].id:undefined}:{step:'queue',id:AD.sel[3].id};
+ rpcDirect('addr',p).then(r=>{if(AD!==my||AD.step!==st)return;AD.busy=false;
+  if(!r.ok)AD.err=r.error||'Помилка';
+  else if(st<4){AD.list=(r.items||[]).sort((a,b)=>a.name.localeCompare(b.name,'uk',{numeric:true}));if(!AD.list.length)AD.err='Список порожній'}
+  else AD.res=r.queues||[];
+  renderAddr()}).catch(()=>{if(AD!==my||AD.step!==st)return;AD.busy=false;AD.err='Немає зв’язку із сервером';renderAddr()})}
+function adAct(a){buzz();
+ if(a==='open'){AD=adNew();AD.open=true;AD.target=D.cfg.a;return adLoad()}
+ if(a==='close'){AD=adNew();return renderAddr()}
+ if(a==='retry')return adLoad();
+ if(a==='back'){if(AD.step>0){AD.step--;AD.sel.length=AD.step;adLoad()}else{AD=adNew();renderAddr()}}}
+function adPick(id){const it=AD.list.find(x=>x.id===id);if(!it)return;buzz();AD.sel[AD.step]=it;AD.step++;adLoad()}
+function adAssign(q){const i=(AD.target!=null&&AD.target<D.cfg.p.length)?AD.target:D.cfg.a;
+ D.cfg.p[i].q=q;if(i===D.cfg.a)D.cfg.q=q;AD=adNew();buzz();render();toast(D.cfg.p[i].t+': черга '+q);call('place',{i,q})}
+function adList(){const q=AD.q.trim().toLowerCase();let l=AD.list;if(q)l=l.filter(x=>x.name.toLowerCase().includes(q));
+ const more=l.length>40;l=l.slice(0,40);
+ return l.map(x=>`<button class="adi" data-adp="${esc(x.id)}">${esc(x.name)}</button>`).join('')
+  +(more?'<div class="sub" style="padding:8px 2px">Показано перші 40 — уточніть пошук</div>':'')
+  +(!l.length?'<div class="sub" style="padding:8px 2px">Нічого не знайдено</div>':'')}
+function adResult(){const r=AD.res||[];
+ if(!r.length)return `<div class="sub" style="padding:8px 0">За цією адресою черга в графіках не знайдена.</div><button class="btn" data-link="${SITE}">Перевірити на сайті</button>`;
+ const pl=D.cfg.p;if(AD.target==null||AD.target>=pl.length)AD.target=D.cfg.a;
+ const chips=pl.length>1?`<div class="sub" style="margin:12px 0 6px">Для якого місця:</div><div class="qs">${pl.map((x,i)=>`<button class="qc ${i===AD.target?'sel':''}" data-adt="${i}">${esc(x.t)}</button>`).join('')}</div>`:'';
+ return `<div class="sub">Ваша адреса належить до черги:</div>`+r.map(x=>`<div class="adr">${esc(x.q)}</div><button class="btn save" data-adq="${esc(x.q)}">✅ Встановити чергу ${esc(x.q)} для «${esc(pl[AD.target].t)}»</button>`).join('')+chips}
+function addrCard(){
+ if(!AD.open)return `<div class="card"><h2>Не знаєте свою чергу?</h2><div class="sub" style="margin-bottom:10px">Оберіть адресу — чергу визначу за даними Миколаївобленерго.</div><button class="btn" data-ad="open">🔎 Визначити чергу за адресою</button></div>`;
+ const st=AD.step,crumb=AD.sel.slice(0,st).map(x=>esc(x.name)).join(' › ');
+ const head=`<div class="adh"><h2>${st<4?`Крок ${st+1} з 4 · ${ADS[st][1]}`:'Результат'}</h2><button class="adx" data-ad="close" aria-label="Закрити">✕</button></div>${crumb?`<div class="adc">${crumb}</div>`:''}`;
+ let body='';
+ if(AD.busy)body='<div class="sub" style="padding:14px 0">Завантаження…</div>';
+ else if(AD.err)body=`<div class="sub" style="padding:8px 0">⚠️ ${esc(AD.err)}</div><button class="btn" data-ad="retry">Спробувати ще раз</button><button class="btn" data-link="${SITE}">Відкрити сайт обленерго</button>`;
+ else if(st<4)body=(AD.list.length>8?`<input class="adf" data-adf placeholder="Почніть вводити…" value="${esc(AD.q)}" autocomplete="off">`:'')+`<div class="adl" id="adl">${adList()}</div>`;
+ else body=adResult();
+ return `<div class="card">${head}${body}${st>0?'<button class="btn" data-ad="back">‹ Назад</button>':''}</div>`}
+function renderAddr(){const el=$('#addr');if(el&&D)el.innerHTML=addrCard()}
 
 function notify(){const c=D.cfg,K=['on','maybe','off'];
  return `<div class="card"><div class="sw"><div><b>Сповіщення</b><div class="sub">${D.cfg.p.some(x=>x.q)?'По всіх місцях із чергою · 🔔/🔕 — на вкладці «Місця»':'Спочатку оберіть чергу для місця'}</div></div><div class="tg ${c.n?'on':''}" id="tgon"></div></div></div>
@@ -217,7 +272,7 @@ function notify(){const c=D.cfg,K=['on','maybe','off'];
  <div class="card"><div class="sw"><div><b>Пости каналу Обленерго</b><div class="sub">Одразу, коли виходить новий графік</div></div><div class="tg ${c.ch?'on':''}" id="tgch"></div></div></div>
  <button class="btn" id="test">Надіслати тестове сповіщення</button>`}
 function queue(){const n=D.cfg.p.length;
- const find=`<div class="card"><h2>Не знаєте свою чергу?</h2><div class="sub" style="margin-bottom:10px">Введіть адресу на сайті Миколаївобленерго — там покажуть, до якої черги вона належить. Потім оберіть цю чергу нижче.</div><button class="btn" data-link="${SITE}">🔎 Визначити чергу за адресою</button></div>`;
+ const find='<div id="addr"></div>';
  return find+D.cfg.p.map((x,i)=>`<div class="card pl ${i===D.cfg.a?'act':''}"><div class="top"><input data-i="${i}" data-name value="${x.t}" maxlength="20" aria-label="Назва місця"><button class="bell" data-bell="${i}" aria-label="Сповіщення">${x.m?'🔕':'🔔'}</button>${n>1?(delAsk===i?`<button class="trash ask" data-del="${i}">Видалити?</button>`:`<button class="trash" data-del="${i}" aria-label="Видалити місце">🗑</button>`):''}</div>
  <div class="qs">${D.list.map(q=>`<button class="qc ${x.q===q?'sel':''}" data-i="${i}" data-q="${q}">${q}</button>`).join('')}</div>
  ${i===D.cfg.a?'<div class="sub" style="margin-top:12px">✅ Показується на головній</div>':`<button class="btn" data-show="${i}">Показати на головній</button>`}</div>`).join('')+(n<5?`<button class="btn" data-add="1">➕ Додати місце (${n}/5)</button>`:'<div class="sub" style="text-align:center;padding:8px">Максимум 5 місць</div>')}
@@ -227,7 +282,7 @@ function render(){
  if(document.activeElement&&document.activeElement.tagName==='INPUT')return;
  if(!viewDay||(!live()&&!cache[viewDay]))viewDay=D.today;
  V=live()?D.queues:cache[viewDay];
- $('#v-home').innerHTML=home();$('#v-all').innerHTML=all();$('#v-notify').innerHTML=notify();$('#v-queue').innerHTML=queue();
+ $('#v-home').innerHTML=home();$('#v-all').innerHTML=all();$('#v-notify').innerHTML=notify();$('#v-queue').innerHTML=queue();renderAddr();
  $('#upd').textContent=live()?'Оновлено '+new Date(D.updated).toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Kyiv'}):'Архів · '+dayLab(viewDay);
  renderDays();renderPlaces();
 }
@@ -267,6 +322,10 @@ document.addEventListener('click',e=>{
  if(t.dataset.day&&D)return selectDay(t.dataset.day);
  if(t.id==='ref'){buzz();return D?call('refresh'):start()}
  if(!D)return;
+ if(t.dataset.ad)return adAct(t.dataset.ad);
+ if(t.dataset.adp!==undefined)return adPick(t.dataset.adp);
+ if(t.dataset.adt!==undefined){AD.target=+t.dataset.adt;buzz();return renderAddr()}
+ if(t.dataset.adq)return adAssign(t.dataset.adq);
  if(t.dataset.add!==undefined)return addPlace();
  if(t.dataset.del!==undefined){const i=+t.dataset.del;if(D.cfg.p.length<2)return toast('Має лишитися хоча б одне місце');
   if(delAsk===i){delAsk=null;D.cfg.p.splice(i,1);if(i<D.cfg.a)D.cfg.a--;else if(i===D.cfg.a)D.cfg.a=Math.min(D.cfg.a,D.cfg.p.length-1);D.cfg.q=D.cfg.p[D.cfg.a].q;buzz();render();return call('delPlace',{i})}
@@ -292,10 +351,12 @@ function extract(h){h=(h||'').replace(/^#/,'');const i=h.indexOf('tgWebAppData='
 function start(){rpc('init',{}).then(r=>{if(!r.ok)return fail(r.error);D=r;
  /* якщо сервер не віддав збережені зсуви — беремо останні збережені на цьому пристрої */
  if(!D.cfg.o){try{const s=JSON.parse(localStorage.getItem('mayak_o')||'null');if(s)D.cfg.o=s}catch(e){}}
- render()}).catch(()=>fail('Немає зв’язку із сервером'))}
+ render();syncOfs()}).catch(()=>fail('Немає зв’язку із сервером'))}
 document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-name]'))return;
  const i=+el.dataset.i,t=cn(el.value)||D.cfg.p[i].t;el.value=t;D.cfg.p[i].t=t;call('place',{i,t})});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches&&e.target.matches('input[data-name]'))e.target.blur()});
+/* пошук у списку адрес: фільтрує список, не перемальовуючи поле введення */
+document.addEventListener('input',e=>{const el=e.target;if(!el.matches||!el.matches('input[data-adf]'))return;AD.q=el.value;const l=$('#adl');if(l)l.innerHTML=adList()});
 /* повзунок «хвилини»: оновлює чернетку й підпис, на сервер не шле */
 document.addEventListener('input',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-ov]'))return;
  const k=el.dataset.ov;DR=DR||savedO();DR[k]=(DR[k]<0?-1:1)*(+el.value);
