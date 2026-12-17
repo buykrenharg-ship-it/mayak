@@ -157,7 +157,7 @@ function runsS(s){const o=[];let a=0;for(let i=1;i<=48;i++){if(i===48||s[i]!==s[
 function runs(q){return runsS(V[q]||[])}
 function nextChange(q){const m=nowMin(),c=st(q,m);for(let i=1;i<=1440;i++){const x=st(q,(m+i)%1440);if(x!==c)return{in:i,to:x,at:(m+i)%1440}}return null}
 const dur=m=>((m>=60?Math.floor(m/60)+' год ':'')+(m%60?m%60+' хв':'')).trim()||'0 хв';
-function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),2800)}
+function toast(t,ms){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),ms||2800)}
 function buzz(){try{tg&&tg.HapticFeedback.impactOccurred('light')}catch(e){}}
 const setC=c=>document.documentElement.style.setProperty('--c',COL[c]);
 
@@ -211,7 +211,7 @@ function refreshSave(){const dr=dirtyO(),b=$('#osave'),c=$('#ocancel');
  if(b){b.classList.toggle('dis',!dr);b.textContent=dr?'💾 Зберегти зміни':'✓ Збережено'}if(c)c.hidden=!dr}
 function saveOfs(){if(!D||!dirtyO()||saveOfs.b)return;saveOfs.b=1;const o=Object.assign({},DR);pend++;spin();
  rpcDirect('setOffsets',{o}).then(r=>{pend--;spin();saveOfs.b=0;
-  if(!r||!r.ok){toast((r&&r.error)||'Не вдалося зберегти');return}
+  if(!r||!r.ok){toast(((r&&r.error)||'Не вдалося зберегти')+(r&&r.dbg?' ['+r.dbg+']':''),r&&r.dbg?12000:2800);return}
   D.cfg.o=r.o||o;DR=null;
   try{localStorage.setItem('mayak_o',JSON.stringify(o))}catch(e){}
   render();toast('✅ Час сповіщень збережено')})
@@ -231,7 +231,7 @@ let AD=adNew();
 function adLoad(){const st=AD.step,my=AD;AD.busy=true;AD.err='';AD.dbg='';AD.list=[];AD.res=null;AD.q='';renderAddr();
  const p=st<4?{step:ADS[st][0],id:st?AD.sel[st-1].id:undefined}:{step:'queue',id:AD.sel[3].id};
  rpcDirect('addr',p).then(r=>{if(AD!==my||AD.step!==st)return;AD.busy=false;
-  if(!r.ok)AD.err=r.error||'Помилка';
+  if(!r.ok){AD.err=r.error||'Помилка';AD.dbg=r.dbg||''}
   else if(st<4&&!Array.isArray(r.items)||st===4&&!Array.isArray(r.queues))AD.err=STALE;
   else if(st<4){AD.list=(r.items||[]).sort((a,b)=>a.name.localeCompare(b.name,'uk',{numeric:true}));if(!AD.list.length){AD.err='Список порожній';AD.dbg=r.dbg||''}}
   else AD.res=r.queues||[];
@@ -260,7 +260,7 @@ function addrCard(){
  const head=`<div class="adh"><h2>${st<4?`Крок ${st+1} з 4 · ${ADS[st][1]}`:'Результат'}</h2><button class="adx" data-ad="close" aria-label="Закрити">✕</button></div>${crumb?`<div class="adc">${crumb}</div>`:''}`;
  let body='';
  if(AD.busy)body='<div class="sub" style="padding:14px 0">Завантаження…</div>';
- else if(AD.err)body=`<div class="sub" style="padding:8px 0">⚠️ ${esc(AD.err)}</div>${AD.dbg?`<div class="sub" style="font-size:11px;word-break:break-all;padding:0 0 8px">Відповідь сайту: ${esc(AD.dbg)}</div>`:''}<button class="btn" data-ad="retry">Спробувати ще раз</button><button class="btn" data-link="${SITE}">Відкрити сайт обленерго</button>`;
+ else if(AD.err)body=`<div class="sub" style="padding:8px 0">⚠️ ${esc(AD.err)}</div>${AD.dbg?`<div class="sub" style="font-size:11px;word-break:break-all;padding:0 0 8px">Деталі: ${esc(AD.dbg)}</div>`:''}<button class="btn" data-ad="retry">Спробувати ще раз</button><button class="btn" data-link="${SITE}">Відкрити сайт обленерго</button>`;
  else if(st<4)body=(AD.list.length>8?`<input class="adf" data-adf placeholder="Почніть вводити…" value="${esc(AD.q)}" autocomplete="off">`:'')+`<div class="adl" id="adl">${adList()}</div>`;
  else body=adResult();
  return `<div class="card">${head}${body}${st>0?'<button class="btn" data-ad="back">‹ Назад</button>':''}</div>`}
