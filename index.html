@@ -302,7 +302,7 @@ function selectDay(d){if(d===viewDay)return;buzz();
  if(d===D.today||cache[d]){viewDay=d;render();return}
  pend++;spin();rpc('day',{day:d}).then(r=>{pend--;spin();if(!r.ok)return toast(r.error);cache[d]=r.queues;viewDay=d;render()}).catch(()=>{pend--;spin();toast('Немає зв’язку із сервером')})}
 function skeleton(){VIEWS.forEach(v=>$('#v-'+v).innerHTML='<div class="sk t"></div><div class="sk"></div><div class="sk"></div>')}
-function fail(msg){VIEWS.forEach(v=>$('#v-'+v).innerHTML=`<div class="card empty"><b>Не вдалося завантажити</b>${msg}<button class="btn" data-act="retry">Спробувати ще раз</button></div>`);$('#upd').textContent='Помилка'}
+function fail(msg){VIEWS.forEach(v=>$('#v-'+v).innerHTML=`<div class="card empty"><b>Не вдалося завантажити</b>${esc(msg)}<button class="btn" data-act="retry">Спробувати ще раз</button></div>`);$('#upd').textContent='Помилка'}
 function go(v){if(D&&document.body.dataset.v==='notify'&&v!=='notify'&&dirtyO())toast('Час сповіщень не збережено — поверніться й натисніть «Зберегти»');
  const cur=VIEWS.indexOf(v);document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));document.querySelector('nav').style.setProperty('--i',cur);document.body.dataset.v=v;buzz();window.scrollTo({top:0})}
@@ -353,7 +353,12 @@ function extract(h){h=(h||'').replace(/^#/,'');const i=h.indexOf('tgWebAppData='
 function start(){rpc('init',{}).then(r=>{if(!r.ok)return fail(r.error);D=r;
  /* якщо сервер не віддав збережені зсуви — беремо останні збережені на цьому пристрої */
  if(!D.cfg.o){try{const s=JSON.parse(localStorage.getItem('mayak_o')||'null');if(s)D.cfg.o=s}catch(e){}}
- render();syncOfs()}).catch(()=>fail('Немає зв’язку із сервером'))}
+ render();syncOfs()}).catch(e=>fail(why(e)))}
+/* пояснення, чому не завантажилось: мережа / відповідь не JSON / помилка у самому застосунку */
+function why(e){const m=String(e&&e.message||e);
+ return /Failed to fetch|NetworkError|Load failed/i.test(m)?'Немає зв’язку з Apps Script: перевірте інтернет і що розгортання має доступ «Anyone» та адресу API в index.html. ['+m+']'
+  :/JSON|Unexpected|not valid/i.test(m)?'Скрипт повернув помилку замість даних: відкрийте Apps Script → Executions і подивіться останню помилку. ['+m+']'
+  :'Помилка в застосунку: '+m}
 document.addEventListener('change',e=>{const el=e.target;if(!D||!el.matches||!el.matches('input[data-name]'))return;
  const i=+el.dataset.i,t=cn(el.value)||D.cfg.p[i].t;el.value=t;D.cfg.p[i].t=t;call('place',{i,t})});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches&&e.target.matches('input[data-name]'))e.target.blur()});
