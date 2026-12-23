@@ -121,7 +121,8 @@ body:not([data-v=home]) .pl-strip{display:none}
 </style>
 </head>
 <body data-v="home">
-<header><div><div class="clk">🕒 <span id="clk">--:--</span> · Миколаїв</div><h1>МАЯК</h1><div class="sub" id="upd">Завантаження…</div></div><button class="ref" id="ref" aria-label="Оновити">↻</button></header>
+<header><div><div class="clk">🕒 <span id="clk">--:--</span> · Миколаїв</div><h1>МАЯК</h1><div class="sub" id="upd">Завантаження…</div><div class="sub" id="stats"></div></div><button class="ref" id="ref" aria-label="Оновити">↻</button></header>
+<div id="adm"></div>
 <div class="days pl-strip" id="places"></div>
 <div class="days" id="days"></div>
 <section class="view on" id="v-home"></section>
@@ -266,10 +267,13 @@ function addrCard(){
  return `<div class="card">${head}${body}${st>0?'<button class="btn" data-ad="back">‹ Назад</button>':''}</div>`}
 function renderAddr(){const el=$('#addr');if(el&&D)el.innerHTML=addrCard()}
 
-function notify(){const c=D.cfg,K=['on','maybe','off'];
- return `<div class="card"><div class="sw"><div><b>Сповіщення</b><div class="sub">${D.cfg.p.some(x=>x.q)?'По всіх місцях із чергою · 🔔/🔕 — на вкладці «Місця»':'Спочатку оберіть чергу для місця'}</div></div><div class="tg ${c.n?'on':''}" id="tgon"></div></div></div>
- <div class="card"><h2>Про що повідомляти</h2><div class="chips"><div class="chip ${K.every(k=>c.c[k])?'on':''}" style="--d:#fff" data-c="all">Усі</div>
- ${K.map(k=>`<div class="chip ${c.c[k]?'on':''}" style="--d:${COL[k]}" data-c="${k}"><i class="dot" style="--d:${COL[k]}"></i>${TXT[k]}</div>`).join('')}</div></div>
+let NI=null;
+const niIdx=()=>NI!=null&&NI<D.cfg.p.length?NI:D.cfg.a;
+function notify(){const c=D.cfg,K=['on','maybe','off'],i=niIdx(),pc=c.p[i].c||{on:true,maybe:true,off:true};
+ return `<div class="card"><div class="sw"><div><b>Сповіщення</b><div class="sub">${c.p.some(x=>x.q)?'По всіх місцях із чергою · 🔔/🔕 — на вкладці «Місця»':'Спочатку оберіть чергу для місця'}</div></div><div class="tg ${c.n?'on':''}" id="tgon"></div></div></div>
+ <div class="card"><h2>Про що повідомляти</h2><div class="sub" style="margin-bottom:8px">Оберіть місце, потім його кольори</div><div class="qs" style="margin-bottom:12px">${c.p.map((x,j)=>`<button class="qc ${j===i?'sel':''}" data-np="${j}">${x.t} · ${x.q||'—'}</button>`).join('')}</div>
+ <div class="chips"><div class="chip ${K.every(k=>pc[k])?'on':''}" style="--d:#fff" data-c="all">Усі</div>
+ ${K.map(k=>`<div class="chip ${pc[k]?'on':''}" style="--d:${COL[k]}" data-c="${k}"><i class="dot" style="--d:${COL[k]}"></i>${TXT[k]}</div>`).join('')}</div></div>
  ${ofsCard()}
  <div class="card"><div class="sw"><div><b>Пости каналу Обленерго</b><div class="sub">Одразу, коли виходить новий графік</div></div><div class="tg ${c.ch?'on':''}" id="tgch"></div></div></div>
  <button class="btn" id="test">Надіслати тестове сповіщення</button>`}
@@ -291,7 +295,7 @@ function render(){
 function renderPlaces(){const el=$('#places'),sl=el.scrollLeft;
  el.innerHTML=D.cfg.p.map((x,i)=>`<button class="dchip ${i===D.cfg.a?'on':''}" data-pl="${i}">${x.t}${x.q?'':' · —'}</button>`).join('')+(D.cfg.p.length<5?'<button class="dchip add" data-add="1">＋</button>':'');el.scrollLeft=sl}
 function addPlace(){if(D.cfg.p.length>=5)return toast('Максимум 5 місць');
- D.cfg.p.push({t:'Місце '+(D.cfg.p.length+1),q:null,m:false});D.cfg.a=D.cfg.p.length-1;D.cfg.q=null;buzz();render();go('queue');
+ D.cfg.p.push({t:'Місце '+(D.cfg.p.length+1),q:null,m:false,c:{on:true,maybe:true,off:true}});D.cfg.a=D.cfg.p.length-1;D.cfg.q=null;buzz();render();go('queue');
  setTimeout(()=>{const c=document.querySelectorAll('#v-queue .pl');if(c.length)c[c.length-1].scrollIntoView({behavior:'smooth',block:'center'})},150);call('addPlace')}
 function setActive(i){D.cfg.a=i;D.cfg.q=D.cfg.p[i].q;render();call('place',{i,act:1})}
 function renderDays(){const el=$('#days'),sl=el.scrollLeft;
@@ -314,7 +318,7 @@ function rpc1(a,p){return new Promise((ok,no)=>{
  else fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},redirect:'follow',body:JSON.stringify({mini:1,initData,action:a,p})}).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(ok,no)})}
 const spin=()=>$('#ref').classList.toggle('spin',pend>0);
 function call(a,p){pend++;spin();return rpc(a,p||{}).then(r=>{pend--;spin();if(!r.ok){toast(r.error);return}if(!pend){const lo=D&&D.cfg&&D.cfg.o;D=r;if(lo)D.cfg.o=lo;render()}}).catch(()=>{pend--;spin();toast('Немає зв’язку із сервером')})}
-const saveN=()=>{render();call('setNotify',{n:D.cfg.n,c:D.cfg.c,ch:D.cfg.ch})};
+const saveN=i=>{render();call('setNotify',{n:D.cfg.n,ch:D.cfg.ch,i,c:i===undefined?undefined:D.cfg.p[i].c})};
 
 document.addEventListener('click',e=>{
  const t=e.target.closest('button,.tg,.chip');if(!t)return;
@@ -323,7 +327,9 @@ document.addEventListener('click',e=>{
  if(t.dataset.link){buzz();const u=t.dataset.link;try{if(tg&&tg.openLink)tg.openLink(u);else window.open(u,'_blank')}catch(x){window.open(u,'_blank')}return}
  if(t.dataset.day&&D)return selectDay(t.dataset.day);
  if(t.id==='ref'){buzz();return D?call('refresh'):start()}
+ if(t.dataset.us){buzz();if(t.dataset.us==='open')return openUsers();US=null;return renderAdm()}
  if(!D)return;
+ if(t.dataset.np!==undefined){NI=+t.dataset.np;buzz();return render()}
  if(t.dataset.ad)return adAct(t.dataset.ad);
  if(t.dataset.adp!==undefined)return adPick(t.dataset.adp);
  if(t.dataset.adt!==undefined){AD.target=+t.dataset.adt;buzz();return renderAddr()}
@@ -342,7 +348,7 @@ document.addEventListener('click',e=>{
  if(t.dataset.od){const k=t.dataset.od,d=+t.dataset.dir;DR=DR||savedO();const v=DR[k]||0;DR[k]=d?d*(Math.abs(v)||15):0;buzz();return render()}
  if(t.id==='osave'){buzz();return saveOfs()}
  if(t.id==='ocancel'){DR=null;buzz();return render()}
- if(t.dataset.c){const k=t.dataset.c;if(k==='all')D.cfg.c={on:true,maybe:true,off:true};else D.cfg.c[k]=!D.cfg.c[k];buzz();return saveN()}
+ if(t.dataset.c){const i=niIdx(),k=t.dataset.c,c=Object.assign({on:true,maybe:true,off:true},D.cfg.p[i].c);if(k==='all')c.on=c.maybe=c.off=true;else c[k]=!c[k];D.cfg.p[i].c=c;buzz();return saveN(i)}
  if(t.id==='test')return call('test').then(()=>toast('Тест надіслано в чат з ботом'));
 });
 
@@ -381,6 +387,17 @@ function boot(){
  else{initData=extract(location.hash);start()}
 }
 setInterval(()=>{if(D&&!pend)render()},60000);
+/* ---- лічильник користувачів і список (лише для власника) ---- */
+let ADM=false,US=null;
+function pingStats(){if(!initData||document.hidden)return;
+ rpcDirect('stats',{}).then(r=>{if(!r||!r.ok)return;ADM=r.admin;$('#stats').textContent=`Зараз у боті: ${r.online} · Мають бота: ${r.total}`;if(!US)renderAdm()}).catch(()=>{})}
+function openUsers(){rpcDirect('users',{}).then(r=>{if(!r.ok)return toast(r.error);US=r.users;renderAdm()}).catch(()=>toast('Немає зв’язку із сервером'))}
+function renderAdm(){const el=$('#adm');
+ if(!ADM){el.innerHTML='';return}
+ if(!US){el.innerHTML='<button class="btn" data-us="open" style="margin-bottom:8px">👥 Список користувачів</button>';return}
+ el.innerHTML=`<div class="card"><div class="adh"><h2>Користувачі</h2><button class="adx" data-us="close" aria-label="Закрити">✕</button></div><div class="adl">${US.map(u=>`<div class="row"><span>${u.online?'🟢 ':''}${esc(u.n||'Без імені')}</span><span class="sub">${u.un?'@'+esc(u.un):'без юзернейма'}</span></div>`).join('')}</div></div>`}
+setTimeout(pingStats,1500);setInterval(pingStats,60000);
+document.addEventListener('visibilitychange',pingStats);
 boot();
 </script>
 </body>
