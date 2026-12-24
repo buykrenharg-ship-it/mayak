@@ -1,0 +1,1168 @@
+/*****************************************************************
+ *  МАЯК 5.0 — Telegram-бот графіків відключень світла (Миколаїв)
+ *  + міні-застосунок (файли MiniApp.gs та index.html)
+ *  + пошук черги за адресою в міні-застосунку (дані сайту обленерго)
+ *  + час сповіщень «раніше / пізніше» з кнопкою «Зберегти» (файл Offsets.gs)
+ *  + свої кольори сповіщень для кожного місця
+ *  + лічильник користувачів і список імен (лише для власника, ADMIN_ID)
+ *
+ *  Два режими приёма сообщений:
+ *   1) ОПРОС (по умолчанию, setup()): бот раз в минуту спрашивает Telegram
+ *      «есть новое?» (getUpdates). Отвечает за секунды, если с ним писали
+ *      в последние 5 минут; первое сообщение после паузы — до минуты.
+ *   2) ВЕБХУК (setupWebhook()): Telegram сам присылает сообщения через
+ *      маленький Cloudflare Worker, ответ за 2–5 секунд всегда.
+ *      В этом режиме бот работает с РОЗВЁРНУТОЙ версии: после каждого
+ *      изменения кода нужна новая версия развёртывания.
+ *
+ *  doGet отдаёт страницу мини-приложения. После изменений doGet/HTML нужна
+ *  НОВАЯ ВЕРСИЯ развёртывания (Deploy → Manage deployments → ✏️ → New version).
+ *  В режиме опроса для самого бота она не нужна: таймеры запускают
+ *  последний сохранённый код.
+ *****************************************************************/
+
+const CFG = {
+  SITE_URL: 'https://off.energy.mk.ua/',
+  TZ: 'Europe/Kyiv',
+  SPAM_SEC: 2,         // защита только от двойного нажатия: не чаще 1 сообщения в 2 секунды
+  CACHE_SEC: 21600,    // график живёт в кэше 6 часов (макс. для CacheService)
+  HISTORY_FROM: '2026-12-01', // история графиков доступна начиная с этой даты
+  CHANNEL: 'mk_energy_ua', // публічний канал Миколаївобленерго (читаємо t.me/s/…)
+  ACTIVE_MS: 300000,   // после сообщения бот 5 минут отвечает почти мгновенно
+  RUN_MS: 54000,       // один запуск «быстрого режима» слушает почти всю минуту, без «глухих» пауз между запусками
+  LOOP_BUDGET_SEC: 2400 // лимит «быстрого режима» в сутки (у Google на таймеры есть суточный лимит)
+};
+
+const QUEUES = ['1.1','1.2','2.1','2.2','3.1','3.2','4.1','4.2','5.1','5.2','6.1','6.2'];
+const EMO = { on: '🟢', maybe: '🟡', off: '🔴' };
+const TXT = { on: 'Світло є', maybe: 'Можливо, світло є', off: 'Світла немає' };
+const LBL = { on: 'світло є', maybe: 'можливо є світло', off: 'світла немає' }; // подписи в строках графика
+const BTN = {
+  my: '📍 Моя черга',
+  all: '📋 Всі черги',
+  notif: '🔔 Налаштування сповіщення',
+  change: '🔄 Змінити чергу',
+  hist: '🕘 Минулі графіки',
+  places: '📌 Мої місця'
+};
+const MAIN_KB = {
+  keyboard: [[{ text: BTN.my }, { text: BTN.all }], [{ text: BTN.notif }, { text: BTN.change }], [{ text: BTN.places }, { text: BTN.hist }]],
+  resize_keyboard: true
+};
+
+/* ===================== ВЕБХУК / МИНИ-ПРИЛОЖЕНИЕ ===================== */
+
+// Открывает мини-приложение (Beacon.html). Обычный браузер тоже увидит страницу,
+// но данные покажет только внутри Telegram.
+function doGet(e) {
+  return miniDoGet(e);
+}
+
+function miniJson_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Запросы мини-приложения и (в режиме вебхука) сообщения от Telegram через Worker
+function doPost(e) {
+  let b = null;
+  try { b = JSON.parse(e.postData.contents); } catch (x) {}
+
+  if (b && b.mini) { // запрос мини-приложения: ответ всегда JSON, даже если внутри ошибка
+    try {
+      return addrDoPost_(e) || offsDoPost_(e) || usersDoPost_(e) || miniDoPost(e) || miniJson_({ ok: 0, error: 'Помилка сервера: порожня відповідь' });
+    } catch (err) {
+      console.error('doPost: ' + (err.stack || err));
+      return miniJson_({ ok: 0, error: 'Помилка сервера: ' + String(err && err.message || err).slice(0, 150) });
+    }
+  }
+
+  if (b) { // сообщение от Telegram (режим вебхука)
+    const lock = LockService.getScriptLock();
+    const got = lock.tryLock(8000); // сообщения по очереди, чтобы не затирать настройки друг друга
+    try { handleUpdate_(b); } catch (err) { console.error(err); }
+    finally { if (got) lock.releaseLock(); }
+  }
+  return ok_();
+}
+
+// Обработка одного обновления от Telegram. Ошибки показывает в чате, а не молчит.
+function handleUpdate_(u) {
+  let chat = null;
+  try {
+    chat = u.message ? u.message.chat.id : (u.callback_query ? u.callback_query.message.chat.id : null);
+
+    // защита от повторной обработки одного и того же обновления
+    const cache = CacheService.getScriptCache();
+    const key = 'upd_' + u.update_id;
+    if (cache.get(key)) return;
+    cache.put(key, '1', 900);
+
+    const ev = u.message || u.callback_query;
+    if (ev && ev.from && ev.from.id === chat) seen_(ev.from); // облік користувачів
+
+    if (u.message) onMessage_(u.message);
+    else if (u.callback_query) onCallback_(u.callback_query);
+  } catch (err) {
+    console.error(err.stack || err);
+    try {
+      if (chat) send_(chat, '⚠️ Помилка бота: ' + String(err.message).substring(0, 150));
+    } catch (e2) {}
+  }
+}
+
+function ok_() {
+  return ContentService.createTextOutput('ok');
+}
+
+/* ===================== ОБРАБОТКА ===================== */
+
+function onMessage_(m) {
+  if (!m.text) return;
+  const chat = m.chat.id;
+  const t = m.text.trim();
+
+  if (t === '/start') return start_(chat);
+  if (t === '/app') return send_(chat, '⚡ Міні-застосунок МАЯК:', openAppKb_());
+  if (t === '/id') return send_(chat, 'Ваш ID: <code>' + chat + '</code>');
+  if (limited_(chat)) return; // антиспам: молча игнорируем
+
+  // ожидаем новое название места (после нажатия ✏️)
+  const pu = getUser_(chat);
+  if (pu.rn != null) {
+    const i = pu.rn;
+    pu.rn = null;
+    if (pu.p[i] && !(t.charAt(0) === '/' || Object.keys(BTN).some(k => BTN[k] === t))) {
+      pu.p[i].t = cleanName_(t, i);
+      saveUser_(chat, pu);
+      send_(chat, '✅ Назву збережено: <b>' + pu.p[i].t + '</b>');
+      return showPlaces_(chat);
+    }
+    saveUser_(chat, pu);
+  }
+
+  if (t === BTN.my) return showMy_(chat);
+  if (t === BTN.all) return showAll_(chat);
+  if (t === BTN.notif) return showNotif_(chat);
+  if (t === BTN.change) return askQueue_(chat);
+  if (t === BTN.hist) return showHistList_(chat);
+  if (t === BTN.places) return showPlaces_(chat);
+
+  send_(chat, 'Скористайтесь кнопками меню 👇', MAIN_KB);
+}
+
+function onCallback_(cb) {
+  const chat = cb.message.chat.id;
+  const mid = cb.message.message_id;
+  const d = cb.data || '';
+  tg_('answerCallbackQuery', { callback_query_id: cb.id });
+
+  const u = getUser_(chat);
+
+  // час сповіщень (раніше / пізніше) — див. Offsets.gs
+  if (offsCallback_(chat, mid, d, u)) return;
+
+  if (d.indexOf('q:') === 0) {
+    const q = d.slice(2);
+    if (QUEUES.indexOf(q) === -1) return;
+    setQ_(u, u.a, q);
+    saveUser_(chat, u);
+    tg_('deleteMessage', { chat_id: chat, message_id: mid });
+    return showMy_(chat);
+  }
+
+  // меню сповіщень: увімк/вимк, канал, вибір місця, кольори місця
+  const nm = d.match(/^(?:n:(toggle|ch)|np:(\d)|nc:(\d):(on|maybe|off|all))$/);
+  if (nm) {
+    const i = +(nm[2] || nm[3] || u.a);
+    if (!u.p[i]) return;
+    if (nm[1] === 'toggle') u.n = !u.n;
+    if (nm[1] === 'ch') u.ch = (u.ch === false);
+    if (nm[1]) u.p.forEach(pl => { pl.hs = null; });
+    if (nm[4]) {
+      const c = u.p[i].c;
+      if (nm[4] === 'all') c.on = c.maybe = c.off = true;
+      else c[nm[4]] = !c[nm[4]];
+      u.p[i].hs = null;
+    }
+    saveUser_(chat, u);
+    tg_('editMessageText', {
+      chat_id: chat, message_id: mid,
+      text: notifText_(u, i), parse_mode: 'HTML', reply_markup: notifKb_(u, i)
+    });
+    return;
+  }
+
+  if (d.indexOf('cmp:') === 0) return showCompare_(chat, d.slice(4));
+
+  // места
+  const pm = d.match(/^(p|pq|pr|pm|pd|pdy):(\d)$/);
+  if (pm) return onPlace_(chat, mid, u, pm[1], +pm[2]);
+  if (d === 'pa' || d === 'pl') return onPlace_(chat, mid, u, d, 0);
+
+  // история графиков
+  if (d === 'hl') return showHistList_(chat, mid);
+  if (d.indexOf('h:') === 0) return showHistDay_(chat, mid, d.slice(2));
+  if (d.indexOf('ha:') === 0) return showAll_(chat, d.slice(3));
+}
+
+function start_(chat) {
+  const u = getUser_(chat);
+  saveUser_(chat, u);
+  send_(chat, '👋 Вітаю! Я <b>МАЯК</b> — показую графіки відключень світла в Миколаєві.', MAIN_KB);
+  send_(chat, '⚡ Або відкрийте зручний міні-застосунок:', openAppKb_());
+  if (!u.q) askQueue_(chat);
+  else showMy_(chat);
+}
+
+function askQueue_(chat) {
+  const rows = [];
+  for (let i = 0; i < QUEUES.length; i += 2) {
+    rows.push(QUEUES.slice(i, i + 2).map(q => ({ text: q, callback_data: 'q:' + q })));
+  }
+  rows.push([{ text: '🔎 Не знаю чергу — визначити за адресою', url: CFG.SITE_URL }]);
+  const u = getUser_(chat);
+  send_(chat, 'Оберіть чергу для «<b>' + u.p[u.a].t + '</b>»:\nНе знаєте свою? Натисніть кнопку внизу, введіть адресу на сайті — там покажуть чергу.', { inline_keyboard: rows });
+}
+
+function showMy_(chat) {
+  const u = getUser_(chat);
+  if (!u.q) return askQueue_(chat);
+  const s = scheduleOrNull_();
+  if (!s || !s.queues[u.q]) return send_(chat, '⚠️ Графік тимчасово недоступний, спробуйте за кілька хвилин.');
+  const slots = s.queues[u.q];
+  const cmp = getCompare_();
+  send_(chat, '📌 <b>' + u.p[u.a].t + '</b>\n' + statusText_(u.q, slots) + '\n\n' + queueText_(u.q, slots, u.c) + timeFoot_(),
+    cmp ? { inline_keyboard: [[{ text: '🆚 Було / Стало', callback_data: 'cmp:' + u.q }]] } : undefined);
+}
+
+function showAll_(chat, day) {
+  let s = null;
+  try { s = day ? getDay_(day) : getSchedule_(); } catch (e) { console.error(e); }
+  if (!s) return send_(chat, '⚠️ Графік тимчасово недоступний, спробуйте за кілька хвилин.');
+  const colors = getUser_(chat).c;
+  let buf = day ? '📅 <b>' + dayLabel_(day) + '</b>\n\n' : '';
+  QUEUES.forEach(q => {
+    if (!s.queues[q]) return;
+    const block = queueText_(q, s.queues[q], colors) + '\n\n';
+    if ((buf + block).length > 3800) { send_(chat, buf); buf = ''; }
+    buf += block;
+  });
+  if (buf) send_(chat, day ? buf : buf.replace(/\s+$/, '') + timeFoot_());
+}
+
+function showNotif_(chat) {
+  const u = getUser_(chat);
+  send_(chat, notifText_(u), notifKb_(u));
+}
+
+// i — місце, кольори якого зараз налаштовуємо (типово активне)
+function notifText_(u, i) {
+  if (i === undefined) i = u.a;
+  const pl = u.p[i];
+  return '🔔 <b>Сповіщення</b>\nСтатус: ' + (u.n ? 'увімкнено' : 'вимкнено') +
+    '\nМісце: <b>' + pl.t + '</b>, черга ' + (pl.q || 'не обрано') + (pl.m ? ' (🔕)' : '') +
+    '\n\nОберіть місце, а потім його кольори (діють у сповіщеннях і графіку цього місця):';
+}
+
+function notifKb_(u, i) {
+  if (i === undefined) i = u.a;
+  const c = u.p[i].c;
+  const rows = [[{ text: u.n ? '🔔 Сповіщення: увімк.' : '🔕 Сповіщення: вимк.', callback_data: 'n:toggle' }]];
+  const places = u.p.map((pl, j) => ({ text: (j === i ? '👉 ' : '') + pl.t, callback_data: 'np:' + j }));
+  for (let j = 0; j < places.length; j += 3) rows.push(places.slice(j, j + 3));
+  ['on', 'maybe', 'off'].forEach(k => rows.push([{ text: (c[k] ? '✅ ' : '❌ ') + EMO[k] + ' ' + TXT[k], callback_data: 'nc:' + i + ':' + k }]));
+  rows.push([{ text: 'Усі кольори', callback_data: 'nc:' + i + ':all' }]);
+  rows.push([{ text: (u.ch === false ? '❌' : '✅') + ' 📢 Пости каналу Обленерго', callback_data: 'n:ch' }]);
+  rows.push([{ text: '⏱ Час сповіщень', callback_data: 'o' }]);
+  return { inline_keyboard: rows };
+}
+
+/* ===================== ФОРМАТИРОВАНИЕ ===================== */
+
+// рядок із поточним часом у Миколаєві — внизу повідомлень
+function timeFoot_() {
+  return '\n\n🕒 ' + Utilities.formatDate(new Date(), CFG.TZ, 'HH:mm') + ' · Миколаїв';
+}
+
+function pad_(n) { return (n < 10 ? '0' : '') + n; }
+
+function hhmm_(slot) {
+  const mins = slot * 30;
+  return pad_(Math.floor(mins / 60)) + ':' + pad_(mins % 60);
+}
+
+function slotIndex_() {
+  const now = new Date();
+  const h = +Utilities.formatDate(now, CFG.TZ, 'H');
+  const m = +Utilities.formatDate(now, CFG.TZ, 'm');
+  return h * 2 + (m >= 30 ? 1 : 0);
+}
+
+// colors — какие цвета показывать ({on, maybe, off}); без аргумента показывает все
+function queueText_(q, slots, colors) {
+  const lines = [];
+  let start = 0;
+  for (let i = 1; i <= 48; i++) {
+    if (i === 48 || slots[i] !== slots[start]) {
+      if (!colors || colors[slots[start]]) {
+        lines.push(EMO[slots[start]] + ' ' + hhmm_(start) + '–' + hhmm_(i) + ' — ' + LBL[slots[start]]);
+      }
+      start = i;
+    }
+  }
+  return '<b>Черга ' + q + '</b>\n' + (lines.length ? lines.join('\n') : '— немає інтервалів обраних кольорів');
+}
+
+function statusText_(q, slots) {
+  const i = slotIndex_();
+  const cur = slots[i];
+  let j = i + 1;
+  while (j < 48 && slots[j] === cur) j++;
+  const until = j >= 48 ? 'до кінця доби' : 'до ' + hhmm_(j);
+  return 'Зараз (черга ' + q + '): ' + EMO[cur] + ' <b>' + TXT[cur] + '</b> (' + until + ')';
+}
+
+/* ===================== ПОЛЬЗОВАТЕЛИ ===================== */
+
+function getUser_(id) {
+  const s = PropertiesService.getScriptProperties().getProperty('u_' + id);
+  const u = s ? JSON.parse(s) : { q: null, n: true, c: { on: true, maybe: true, off: true }, last: null };
+  return normUser_(u);
+}
+
+// 5 «місць» (Дім, Робота, Школа…): у кожного своя назва, своя черга, свої кольори, свій дзвіночок.
+// u.q та u.c — дзеркало черги й кольорів активного місця, щоб старий код працював без змін.
+const PLACES = ['Дім', 'Робота', 'Школа']; // стартові місця для нових користувачів
+const MAX_PLACES = 5;
+
+function normUser_(u) {
+  if (!u.c) u.c = { on: true, maybe: true, off: true };
+  normOfs_(u); // зсуви часу сповіщень (Offsets.gs)
+  if (!Array.isArray(u.p) || !u.p.length) { // нет списка мест (или он пуст) — создаём стартовые
+    u.p = PLACES.map((t, i) => ({ t: t, q: i === 0 ? (u.q || null) : null, last: i === 0 ? (u.last || null) : null, hs: i === 0 ? (u.hs || null) : null, m: false }));
+    u.a = 0;
+  }
+  if (u.a == null || u.a < 0 || u.a >= u.p.length) u.a = 0;
+  u.p.forEach(pl => { if (!pl.c) pl.c = Object.assign({ on: true, maybe: true, off: true }, u.c); }); // старі налаштування переносяться в кожне місце
+  u.q = u.p[u.a].q;
+  u.c = u.p[u.a].c;
+  return u;
+}
+
+function setQ_(u, i, q) {
+  const pl = u.p[i];
+  pl.q = q; pl.last = null; pl.hs = null;
+  u.q = u.p[u.a].q;
+}
+
+function cleanName_(t, i) {
+  return String(t || '').replace(/[<>&"'`\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20) || PLACES[i] || ('Місце ' + (i + 1));
+}
+
+function saveUser_(id, u) {
+  PropertiesService.getScriptProperties().setProperty('u_' + id, JSON.stringify(u));
+}
+
+// true = пользователь пишет чаще, чем раз в SPAM_SEC секунд
+function limited_(chat) {
+  const cache = CacheService.getScriptCache();
+  const key = 'rl_' + chat;
+  if (cache.get(key)) return true;
+  cache.put(key, '1', CFG.SPAM_SEC);
+  return false;
+}
+
+/* ===================== ГРАФИК (кэш + парсер) ===================== */
+
+function scheduleOrNull_() {
+  try { return getSchedule_(); } catch (e) { console.error(e); return null; }
+}
+
+function getSchedule_() {
+  const s = CacheService.getScriptCache().get('schedule');
+  if (s) {
+    const d = JSON.parse(s);
+    if (d.day === today_()) return d;
+  }
+  return refreshSchedule_(); // запасной путь: кэш пуст или это вчерашний график
+}
+
+function today_() {
+  return Utilities.formatDate(new Date(), CFG.TZ, 'yyyy-MM-dd');
+}
+
+// Сайт отдаёт график через свой API — читаем его напрямую
+function refreshSchedule_() {
+  const base = 'https://off.energy.mk.ua';
+  const rs = UrlFetchApp.fetchAll([
+    { url: base + '/api/outage-queue/by-type/3', muteHttpExceptions: true },
+    { url: base + '/api/schedule/time-series', muteHttpExceptions: true },
+    { url: base + '/api/v2/schedule/active', muteHttpExceptions: true }
+  ]);
+  rs.forEach((r, i) => {
+    if (r.getResponseCode() !== 200) throw new Error('API #' + i + ' ответил ' + r.getResponseCode());
+  });
+  const queueList = JSON.parse(rs[0].getContentText());
+  const timeSeries = JSON.parse(rs[1].getContentText());
+  const schedules = JSON.parse(rs[2].getContentText());
+
+  const data = {
+    day: today_(),
+    queues: buildQueues_(queueList, timeSeries, schedules),
+    updated: Date.now()
+  };
+  CacheService.getScriptCache().put('schedule', JSON.stringify(data), CFG.CACHE_SEC);
+  cacheTomorrow_(queueList, timeSeries, schedules); // завтрашній графік для «раніше» біля опівночі (Offsets.gs)
+  try { archive_(queueList, timeSeries, schedules, data); } catch (e) { console.error('archive: ' + e); }
+  return data;
+}
+
+// Собирает для каждой очереди 48 получасовых значений: 'on' / 'maybe' / 'off'
+function buildQueues_(queueList, timeSeries, schedules, day) {
+  const idToName = {};
+  queueList.forEach(q => { if (!q.deleted) idToName[q.id] = q.name; });
+
+  const tsToSlot = {};
+  timeSeries.forEach(t => {
+    const p = t.start.split(':');
+    tsToSlot[t.id] = (+p[0]) * 2 + (+p[1] >= 30 ? 1 : 0);
+  });
+
+  const today = day || today_();
+  const RANK = { on: 0, maybe: 1, off: 2 };
+  const result = {};
+  QUEUES.forEach(q => { result[q] = new Array(48).fill('on'); });
+
+  const types = {};
+  schedules.forEach(item => {
+    const from = new Date(String(item.from).replace(/\.\d+Z$/, 'Z'));
+    if (Utilities.formatDate(from, CFG.TZ, 'yyyy-MM-dd') !== today) return;
+    (item.series || []).forEach(s => {
+      const name = idToName[s.outage_queue_id];
+      const slot = tsToSlot[s.time_series_id];
+      if (!result[name] || slot === undefined) return;
+      types[s.type] = 1;
+      const st = typeToState_(s.type);
+      if (RANK[st] > RANK[result[name][slot]]) result[name][slot] = st;
+    });
+  });
+  console.log('Типы отключений в графике: ' + Object.keys(types).join(', '));
+  return result;
+}
+
+// ENABLE = свет есть; OFF и SURE_OFF = отключение; любой другой тип = «возможно»
+function typeToState_(type) {
+  const t = String(type || '').toUpperCase();
+  if (t === 'ENABLE' || t === 'ON') return 'on';
+  if (t === 'OFF' || t === 'SURE_OFF') return 'off';
+  return 'maybe';
+}
+
+function rangesToSlots_(ranges) {
+  const s = new Array(48).fill('on');
+  ranges.forEach(r => {
+    const a = toSlot_(r[0]);
+    const b = toSlot_(r[1]);
+    for (let i = a; i < b; i++) s[i] = r[2];
+  });
+  return s;
+}
+
+function toSlot_(t) {
+  const p = t.split(':');
+  return Math.round((+p[0] * 60 + +p[1]) / 30);
+}
+
+/* ===================== ТАЙМЕР: обновление и уведомления ===================== */
+
+function tick() {
+  const props = PropertiesService.getScriptProperties();
+  try { checkChannel_(); } catch (e) { console.error('channel: ' + e); } // нові пости каналу — одразу
+
+  let data;
+  try { data = refreshSchedule_(); } catch (e) { console.error(e); return; }
+
+  const all = props.getProperties();
+  Object.keys(all).forEach(key => {
+    if (key.indexOf('u_') !== 0) return;
+    const chat = key.slice(2);
+    try {
+      const u = normUser_(JSON.parse(all[key]));
+      const groups = {}; // одна черга з однаковими кольорами → одне повідомлення
+      u.p.forEach((pl, i) => {
+        if (!pl.q || !data.queues[pl.q]) return;
+        const gk = pl.q + '|' + [pl.c.on, pl.c.maybe, pl.c.off].map(Number).join('');
+        const g = groups[gk] = groups[gk] || { q: pl.q, c: pl.c, idx: [], names: [] };
+        g.idx.push(i);
+        if (!pl.m) g.names.push(pl.t);
+      });
+      Object.keys(groups).forEach(gk => {
+        const g = groups[gk], q = g.q, colors = g.c, pl0 = u.p[g.idx[0]], slots = data.queues[q];
+        const cur = slots[slotIndex_()];
+        const text = queueText_(q, slots, colors);
+        const h = hash_(text);
+        const who = g.names.join(' / ');
+
+        if (u.n && g.names.length) {
+          // 1) график обновился (сравниваем именно то, что видит пользователь)
+          if (pl0.hs && pl0.hs !== h) send_(chat, '🔔 <b>Графік оновлено</b>\n📌 ' + who + '\n\n' + text + timeFoot_(),
+            { inline_keyboard: [[{ text: '🆚 Було / Стало', callback_data: 'cmp:' + q }]] });
+          // 2) цвет очереди сменился на выбранный пользователем
+          //    (если для этого цвета задан зсув «раніше/пізніше» — шле notifyDue_ з Offsets.gs)
+          if (pl0.last && pl0.last !== cur && colors[cur] && !u.o[cur]) send_(chat, EMO[cur] + ' ' + TXT[cur] + ' — ' + who + ' (черга ' + q + ')' + timeFoot_());
+        }
+
+        if (pl0.last !== cur || pl0.hs !== h) {
+          const fresh = getUser_(chat); // перечитываем, чтобы не затереть свежие настройки
+          g.idx.forEach(i => {
+            const fp = fresh.p[i];
+            if (!fp || fp.q !== q) return;
+            fp.last = cur;
+            if (fp.hs === u.p[i].hs) fp.hs = h; // если настройки не менялись за это время
+          });
+          saveUser_(chat, fresh);
+        }
+      });
+    } catch (e) { console.error(e); }
+  });
+}
+
+function hash_(str) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, str));
+}
+
+/* ===================== TELEGRAM API ===================== */
+
+function tg_(method, payload) {
+  const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
+  return UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/' + method, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  });
+}
+
+function send_(chat, text, kb) {
+  const p = { chat_id: chat, text: text, parse_mode: 'HTML' };
+  if (kb) p.reply_markup = kb;
+  const r = tg_('sendMessage', p);
+  if (r.getResponseCode() === 403) markBlocked_(chat); // користувач заблокував бота
+  return r;
+}
+
+/* ===================== ЗАПУСК И ДИАГНОСТИКА ===================== */
+
+// Запустить ОДИН раз вручную: ставит таймеры, отключает вебхук, ставит кнопку меню мини-приложения
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('poll').timeBased().everyMinutes(1).create();  // приём сообщений
+  ScriptApp.newTrigger('tick').timeBased().everyMinutes(5).create(); // обновление графика и уведомления
+
+  const r = tg_('deleteWebhook', { drop_pending_updates: true });
+  console.log('deleteWebhook: ' + r.getContentText());
+
+  try { miniInstall(); } catch (e) { console.log('Кнопка меню не поставлена: ' + e.message); }
+
+  try {
+    tick(); // сразу наполнить кэш графика
+    console.log('График загружен');
+  } catch (e) {
+    console.log('График пока не загружен: ' + e.message);
+  }
+  console.log('Готово. Бот начнёт отвечать в течение минуты.');
+}
+
+// Запускается таймером раз в минуту. Забирает новые сообщения и отвечает.
+// После сообщения 5 минут работает «быстрый режим»: бот слушает Telegram почти непрерывно
+// (запуск длится ~54 с, следующий стартует сразу за ним), ответы приходят за секунды.
+// Если сообщений давно не было, первое может ждать до минуты.
+function poll() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) return; // предыдущий запуск ещё дорабатывает
+  const props = PropertiesService.getScriptProperties();
+  try {
+    try { notifyDue_(); } catch (e) { console.error('notifyDue: ' + e); } // сповіщення «раніше/пізніше» (Offsets.gs)
+
+    const t0 = Date.now();
+    let b = JSON.parse(props.getProperty('BUDGET') || '{}');
+    if (b.day !== today_()) b = { day: today_(), sec: 0 };
+    let activeUntil = Number(props.getProperty('ACTIVE_UNTIL') || 0);
+
+    let n = pollOnce_(0);
+    if (n > 0) activeUntil = Date.now() + CFG.ACTIVE_MS;
+
+    const loopStart = Date.now();
+    while (n >= 0 && Date.now() < activeUntil &&
+           b.sec + (Date.now() - loopStart) / 1000 < CFG.LOOP_BUDGET_SEC) {
+      const left = Math.floor((CFG.RUN_MS - (Date.now() - t0)) / 1000);
+      if (left < 2) break; // не начинаем длинный запрос, если не успеет закончиться до следующего запуска
+      n = pollOnce_(Math.min(8, left - 1)); // ждёт до 8 секунд, отвечает сразу как пришло сообщение
+      if (n > 0) activeUntil = Date.now() + CFG.ACTIVE_MS;
+    }
+
+    b.sec += (Date.now() - loopStart) / 1000;
+    props.setProperty('BUDGET', JSON.stringify(b));
+    props.setProperty('ACTIVE_UNTIL', String(activeUntil));
+  } catch (e) {
+    console.error(e.stack || e);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Один запрос getUpdates. Возвращает число обработанных сообщений или -1 при ошибке.
+function pollOnce_(timeoutSec) {
+  const props = PropertiesService.getScriptProperties();
+  const token = props.getProperty('BOT_TOKEN');
+  const offset = Number(props.getProperty('TG_OFFSET') || 0);
+  const url = 'https://api.telegram.org/bot' + token + '/getUpdates?offset=' + offset +
+    '&timeout=' + timeoutSec +
+    '&allowed_updates=' + encodeURIComponent('["message","callback_query"]');
+  const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  const data = JSON.parse(r.getContentText());
+  if (!data.ok) {
+    console.error('getUpdates: ' + r.getContentText());
+    return -1;
+  }
+  data.result.forEach(u => {
+    handleUpdate_(u);
+    props.setProperty('TG_OFFSET', String(u.update_id + 1));
+  });
+  return data.result.length;
+}
+
+// Проверка: pending_update_count должен быть 0, а last_error_message — пустым
+function webhookInfo() {
+  const token = PropertiesService.getScriptProperties().getProperty('BOT_TOKEN');
+  console.log(UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/getWebhookInfo').getContentText());
+}
+
+/* ===================== РЕЖИМ ВЕБХУКА (ответ за 2–5 секунд) ===================== */
+
+// Таймер раз в минуту для режима вебхука: сповіщення «раніше / пізніше» (в режиме опроса это делает poll())
+function notifyTick() {
+  try { notifyDue_(); } catch (e) { console.error('notifyDue: ' + e); }
+}
+
+// Запустить ОДИН раз вручную. Перед этим:
+//  1) создайте Cloudflare Worker (код — в сообщении), у него переменные SECRET и GAS_URL;
+//  2) Project Settings → Script properties: WORKER_URL (адрес воркера) и WH_SECRET (тот же пароль, что SECRET);
+//  3) Deploy → Manage deployments → ✏️ → New version → Deploy.
+// Вернуться к опросу: запустить setup().
+function setupWebhook() {
+  const props = PropertiesService.getScriptProperties();
+  const url = props.getProperty('WORKER_URL');
+  const secret = props.getProperty('WH_SECRET');
+  if (!url || !secret) throw new Error('Добавьте WORKER_URL и WH_SECRET в Project Settings → Script properties');
+  if (!/^[A-Za-z0-9_-]{1,256}$/.test(secret)) throw new Error('WH_SECRET: только латинские буквы, цифры, _ и -');
+
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('notifyTick').timeBased().everyMinutes(1).create(); // сповіщення за розкладом
+  ScriptApp.newTrigger('tick').timeBased().everyMinutes(5).create();       // обновление графика
+
+  const r = tg_('setWebhook', {
+    url: url,
+    secret_token: secret,
+    allowed_updates: ['message', 'callback_query'],
+    max_connections: 10
+  });
+  console.log('setWebhook: ' + r.getContentText());
+
+  try { miniInstall(); } catch (e) { console.log('Кнопка меню не поставлена: ' + e.message); }
+  try { tick(); console.log('График загружен'); } catch (e) { console.log('График пока не загружен: ' + e.message); }
+  console.log('Готово. Напишите боту — ответ придёт за несколько секунд. Состояние: webhookInfo().');
+}
+
+/* ===================== ПОИСК ОЧЕРЕДИ ПО АДРЕСУ (для мини-приложения) ===================== */
+// Те же данные, что на off.energy.mk.ua: дільниця → населений пункт → вулиця → будинок → черга.
+// Мини-приложение просит их через doPost (action «addr»); запрос проверяется подписью Telegram.
+
+// Проверка подписи initData — через miniAuth_ из MiniApp.gs (она уже работает с мини-приложением).
+// Возвращает id пользователя Telegram (для личного чата он равен id чата) или null.
+function tgUserId_(initData) {
+  try {
+    const u = miniAuth_(initData);
+    return u && u.id ? String(u.id) : null;
+  } catch (e) { return null; }
+}
+
+function tgInitOk_(initData) { return !!tgUserId_(initData); }
+
+// Возвращает ответ для мини-приложения или null, если это не запрос «addr»
+function addrDoPost_(e) {
+  let b;
+  try { b = JSON.parse(e.postData.contents); } catch (x) { return null; }
+  if (!b || b.mini !== 1 || b.action !== 'addr') return null;
+  let out;
+  try {
+    out = tgInitOk_(b.initData) ? addrApi_(b.p || {}) : { ok: false, error: 'Відкрийте міні-застосунок у Telegram' };
+  } catch (err) {
+    console.error('addr: ' + (err.stack || err));
+    out = { ok: false, error: 'Сайт обленерго не відповів, спробуйте ще раз', dbg: String(err && err.message || err).slice(0, 200) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Один запрос к справочнику адресов сайта. step: filii | ns | street | dom | queue
+function addrFetch_(step, id) {
+  const paths = {
+    filii: () => 'filii',
+    ns: () => 'filii/' + id + '/ns',
+    street: () => 'ns/' + id + '/street',
+    dom: () => 'street/' + id + '/dom',
+    queue: () => 'dom/' + id + '/outage-queue'
+  };
+  if (!paths[step]) throw new Error('bad step');
+  if (step !== 'filii' && !/^[A-Za-z0-9_-]{1,40}$/.test(String(id))) throw new Error('bad id');
+  const cache = CacheService.getScriptCache(), key = 'ad_' + step + '_' + (id || '');
+  if (step !== 'queue') {
+    const hit = cache.get(key);
+    if (hit) return JSON.parse(hit);
+  }
+  const url = 'https://off.energy.mk.ua/api/addr/' + paths[step]();
+  const opt = { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' } };
+  let r = null, code = 0;
+  for (let k = 0; k < 3; k++) { // сайт иногда отвечает не с первого раза
+    try { r = UrlFetchApp.fetch(url, opt); code = r.getResponseCode(); } catch (e) { code = 'ошибка запроса: ' + e.message; }
+    if (code === 200) break;
+    Utilities.sleep(500);
+  }
+  if (code !== 200) throw new Error('сайт відповів ' + code + ' на /' + step);
+  const txt = r.getContentText();
+  if (step !== 'queue' && txt.length < 90000) { try { cache.put(key, txt, CFG.CACHE_SEC); } catch (e) {} }
+  return JSON.parse(txt);
+}
+
+const ADDR_ID_ = {
+  filii: ['idfilii', 'idfiliya', 'idfilia', 'idfil', 'id'],
+  ns: ['idns', 'id'],
+  street: ['idstreet', 'id'],
+  dom: ['iddom', 'id']
+};
+
+// Название берём из поля name (или похожего), id — из поля вида idstreet / iddom
+function addrName_(o, idKey) {
+  const keys = Object.keys(o).filter(k => k !== idKey && !/^id|_id$/i.test(k) &&
+    (typeof o[k] === 'string' || typeof o[k] === 'number') && String(o[k]).trim() !== '');
+  const pref = ['name', 'nameua', 'name_ua', 'title', 'label', 'fullname', 'full_name'];
+  let k = pref.find(x => keys.indexOf(x) >= 0);
+  if (!k) k = keys.find(x => /name/i.test(x));
+  if (!k) k = keys.find(x => /(num|dom|house|street|title|label)/i.test(x));
+  if (!k) k = keys[0];
+  return k ? String(o[k]).trim() : '';
+}
+
+function addrItem_(step, o) {
+  if (o == null) return null;
+  if (typeof o !== 'object') return { id: String(o), name: String(o) }; // список просто из названий
+  const keys = Object.keys(o);
+  const scalar = k => o[k] != null && typeof o[k] !== 'object';
+  let idKey = (ADDR_ID_[step] || []).find(k => scalar(k));
+  if (!idKey) idKey = keys.find(k => /^id/i.test(k) && scalar(k));
+  if (!idKey) idKey = keys.find(k => /id$/i.test(k) && scalar(k));
+  if (!idKey) idKey = keys.find(k => typeof o[k] === 'number');
+  if (!idKey) return null;
+  const id = String(o[idKey]);
+  return { id: id, name: addrName_(o, idKey) || id };
+}
+
+// Ищет массив записей в ответе: сам ответ, поле-массив, объект-словарь или вложенность до 3 уровней
+function addrArr_(j, d) {
+  if (Array.isArray(j)) return j;
+  if (!j || typeof j !== 'object' || d > 3) return null;
+  const vals = Object.keys(j).map(k => j[k]);
+  for (let i = 0; i < vals.length; i++) if (Array.isArray(vals[i])) return vals[i];
+  for (let i = 0; i < vals.length; i++) { const r = addrArr_(vals[i], d + 1); if (r) return r; }
+  if (vals.length && vals.every(v => v && typeof v === 'object')) return vals; // { "1": {...}, "2": {...} }
+  return null;
+}
+
+function addrList_(step, j) {
+  return (addrArr_(j, 0) || []).map(o => addrItem_(step, o)).filter(Boolean);
+}
+
+// Из ответа outage-queue достаёт подчереди вида 3.1 (ГПВ). Возвращает { '3.1': 'тип', … }
+function addrQueues_(j) {
+  const found = {};
+  (function walk(x, d) {
+    if (!x || typeof x !== 'object' || d > 6) return;
+    if (!Array.isArray(x) && x.outage && typeof x.outage === 'object' && x.outage.name != null) {
+      const n = String(x.outage.name).replace(',', '.').trim();
+      if (QUEUES.indexOf(n) >= 0) found[n] = (x.outageType && x.outageType.name) ? String(x.outageType.name) : '';
+    }
+    Object.keys(x).forEach(k => walk(x[k], d + 1));
+  })(j, 0);
+  return found;
+}
+
+function addrApi_(p) {
+  const step = String(p.step || '');
+  const j = addrFetch_(step, p.id);
+  if (step === 'queue') {
+    const f = addrQueues_(j);
+    return { ok: true, queues: Object.keys(f).sort().map(q => ({ q: q, type: f[q] })) };
+  }
+  const items = addrList_(step, j);
+  const out = { ok: true, items: items };
+  if (!items.length) out.dbg = JSON.stringify(j).slice(0, 300); // что именно ответил сайт — для диагностики
+  return out;
+}
+
+// Диагностика (запустить вручную): если поиск в мини-приложении показывает странные названия
+// или пустые списки — пришлите мне этот лог.
+function addrCheck() {
+  let id = null;
+  ['filii', 'ns', 'street', 'dom', 'queue'].forEach(step => {
+    const j = addrFetch_(step, id);
+    console.log(step + ' (сырой ответ): ' + JSON.stringify(j).slice(0, 300));
+    if (step === 'queue') { console.log('Черги: ' + JSON.stringify(addrQueues_(j))); return; }
+    const items = addrList_(step, j);
+    console.log(step + ' → найдено ' + items.length + ', первые: ' + JSON.stringify(items.slice(0, 3)));
+    id = items.length ? items[0].id : null;
+  });
+}
+
+/* ===================== ИСТОРИЯ ГРАФИКОВ ===================== */
+// Каждый день хранится одной короткой строкой в свойствах скрипта (ключ h_YYYY-MM-DD):
+// 12 очередей через запятую, по 48 цифр: 0 = свет есть, 1 = возможно, 2 = нет света.
+
+const CODE_ = { on: '0', maybe: '1', off: '2' };
+const STATE_ = ['on', 'maybe', 'off'];
+
+function packDay_(queues) {
+  return QUEUES.map(q => (queues[q] || []).map(s => CODE_[s] || '0').join('').padEnd(48, '0')).join(',');
+}
+
+function unpackDay_(str) {
+  const parts = String(str).split(','), out = {};
+  QUEUES.forEach((q, i) => { out[q] = (parts[i] || '').split('').map(c => STATE_[+c] || 'on'); });
+  return out;
+}
+
+// Сохраняет график сегодняшнего дня (обновляется при изменениях) и, если сайт отдаёт,
+// прошлые дни (только если ещё не сохранены). Хранит с HISTORY_FROM, но не дольше года.
+function archive_(queueList, timeSeries, schedules, data) {
+  const props = PropertiesService.getScriptProperties(), today = today_(), days = {};
+  days[today] = data.queues;
+  schedules.forEach(item => {
+    const d = Utilities.formatDate(new Date(String(item.from).replace(/\.\d+Z$/, 'Z')), CFG.TZ, 'yyyy-MM-dd');
+    if (d < today && d >= CFG.HISTORY_FROM && !days[d]) days[d] = buildQueues_(queueList, timeSeries, schedules, d);
+  });
+  Object.keys(days).forEach(d => {
+    const key = 'h_' + d, old = props.getProperty(key);
+    if (d === today) {
+      const p = packDay_(days[d]);
+      if (old !== p) {
+        if (old) props.setProperty('cmp', JSON.stringify({ day: today, at: Date.now(), old: old, new: p })); // «було / стало»
+        props.setProperty(key, p);
+      }
+    }
+    else if (!old) props.setProperty(key, packDay_(days[d]));
+  });
+  const year = Utilities.formatDate(new Date(Date.now() - 366 * 864e5), CFG.TZ, 'yyyy-MM-dd');
+  const limit = year > CFG.HISTORY_FROM ? year : CFG.HISTORY_FROM; // храним с HISTORY_FROM, но не дольше года
+  props.getKeys().forEach(k => { if (k.indexOf('h_') === 0 && k.slice(2) < limit) props.deleteProperty(k); });
+}
+
+// График за любой день: сегодня — из кэша, прошлые — из архива. null, если дня нет.
+function getDay_(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day))) return null;
+  if (day === today_()) return getSchedule_();
+  const raw = PropertiesService.getScriptProperties().getProperty('h_' + day);
+  return raw ? { day: day, queues: unpackDay_(raw) } : null;
+}
+
+// Все дни от HISTORY_FROM до сегодня (новые первыми), максимум 62
+function historyDays_() {
+  const t = today_(), out = [], d = new Date(CFG.HISTORY_FROM + 'T12:00:00Z');
+  for (let i = 0; i < 800; i++) {
+    const x = d.toISOString().slice(0, 10);
+    if (x > t) break;
+    out.push(x);
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  out.reverse();
+  if (out.indexOf(t) < 0) out.unshift(t);
+  return out.slice(0, 62);
+}
+
+// Дни, за которые реально есть сохранённый график (новые первыми)
+function haveDays_() {
+  const t = today_(), set = {};
+  set[t] = 1;
+  PropertiesService.getScriptProperties().getKeys().forEach(k => {
+    if (k.indexOf('h_') === 0 && k.slice(2) <= t) set[k.slice(2)] = 1;
+  });
+  return Object.keys(set).sort().reverse();
+}
+
+// Самый ранний день, с которого есть данные
+function firstSaved_() {
+  const h = haveDays_();
+  return h[h.length - 1];
+}
+
+function dayLabel_(day) {
+  const wd = ['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'][new Date(day + 'T12:00:00Z').getUTCDay()];
+  return day.slice(8) + '.' + day.slice(5, 7) + ' (' + wd + ')';
+}
+
+function noDataText_() {
+  return '⚠️ Для цього дня графіка немає: бот почав зберігати графіки з ' + dayLabel_(firstSaved_()) + '.';
+}
+
+function showHistList_(chat, mid) {
+  const days = historyDays_().filter(d => d !== today_()), have = haveDays_();
+  if (!days.length) return send_(chat, '🕘 Історія поки порожня — вчорашній графік з’явиться завтра.');
+  const rows = [];
+  for (let i = 0; i < days.length; i += 2) {
+    rows.push(days.slice(i, i + 2).map(d => ({ text: (have.indexOf(d) >= 0 ? '📅 ' : '▫️ ') + dayLabel_(d), callback_data: 'h:' + d })));
+  }
+  const text = '🕘 <b>Минулі графіки</b> (з ' + dayLabel_(CFG.HISTORY_FROM).slice(0, 5) + ')\nОберіть день.\n▫️ — для цього дня даних немає: бот зберігає графіки з ' + dayLabel_(firstSaved_()) + '.';
+  const kb = { inline_keyboard: rows };
+  if (mid) tg_('editMessageText', { chat_id: chat, message_id: mid, text: text, parse_mode: 'HTML', reply_markup: kb });
+  else send_(chat, text, kb);
+}
+
+function showHistDay_(chat, mid, day) {
+  const u = getUser_(chat);
+  let s = null;
+  try { s = getDay_(day); } catch (e) { console.error(e); }
+  const head = '📅 <b>' + dayLabel_(day) + '</b>' + (day === today_() ? ' — сьогодні' : '') + '\n\n';
+  const body = !s ? noDataText_()
+    : (u.q && s.queues[u.q]) ? queueText_(u.q, s.queues[u.q], u.c)
+    : 'Оберіть свою чергу кнопкою «' + BTN.change + '» або натисніть «Всі черги».';
+  const days = historyDays_(), i = days.indexOf(day), nav = [];
+  if (i >= 0 && i < days.length - 1) nav.push({ text: '‹ ' + dayLabel_(days[i + 1]), callback_data: 'h:' + days[i + 1] });
+  if (i > 0) nav.push({ text: dayLabel_(days[i - 1]) + ' ›', callback_data: 'h:' + days[i - 1] });
+  const rows = [];
+  if (nav.length) rows.push(nav);
+  if (s) rows.push([{ text: '📋 Всі черги за цей день', callback_data: 'ha:' + day }]);
+  rows.push([{ text: '📅 Усі дні', callback_data: 'hl' }]);
+  tg_('editMessageText', { chat_id: chat, message_id: mid, text: head + body, parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } });
+}
+
+// Діагностика (запустіть вручну): які дати віддає сайт і що вже збережено
+function historyProbe() {
+  const sch = JSON.parse(UrlFetchApp.fetch('https://off.energy.mk.ua/api/v2/schedule/active').getContentText());
+  const dates = {};
+  sch.forEach(i => { dates[Utilities.formatDate(new Date(String(i.from).replace(/\.\d+Z$/, 'Z')), CFG.TZ, 'yyyy-MM-dd')] = 1; });
+  console.log('Дати в API сайту: ' + Object.keys(dates).sort().join(', '));
+  console.log('Збережено в архіві: ' + haveDays_().reverse().join(', '));
+}
+
+/* ===================== МІСЦЯ (Дім / Робота / Школа …, максимум 5) ===================== */
+
+function addPlace_(u) {
+  if (u.p.length >= MAX_PLACES) return false;
+  u.p.push({ t: 'Місце ' + (u.p.length + 1), q: null, last: null, hs: null, m: false, c: { on: true, maybe: true, off: true } });
+  u.a = u.p.length - 1; u.q = null; u.rn = null;
+  return true;
+}
+
+function removePlace_(u, i) {
+  if (u.p.length < 2 || !(i >= 0 && i < u.p.length)) return false;
+  u.p.splice(i, 1);
+  if (i < u.a) u.a--; else if (i === u.a) u.a = Math.min(u.a, u.p.length - 1);
+  u.q = u.p[u.a].q; u.rn = null;
+  return true;
+}
+
+function placesText_(u) {
+  return '📌 <b>Мої місця</b> (' + u.p.length + '/' + MAX_PLACES + ')\n✅ — місце, яке показують кнопки «' + BTN.my + '».\n' +
+    'Під кожним місцем: ✏️ назва · 🔄 черга · 🔔/🔕 сповіщення · 🗑 видалити.';
+}
+
+function placesKb_(u) {
+  const rows = [];
+  u.p.forEach((pl, i) => {
+    rows.push([{ text: (i === u.a ? '✅ ' : '') + pl.t + ' · черга ' + (pl.q || '—'), callback_data: 'p:' + i }]);
+    const r = [{ text: '✏️', callback_data: 'pr:' + i }, { text: '🔄', callback_data: 'pq:' + i }, { text: pl.m ? '🔕' : '🔔', callback_data: 'pm:' + i }];
+    if (u.p.length > 1) r.push({ text: '🗑', callback_data: 'pd:' + i });
+    rows.push(r);
+  });
+  if (u.p.length < MAX_PLACES) rows.push([{ text: '➕ Додати місце', callback_data: 'pa' }]);
+  return { inline_keyboard: rows };
+}
+
+function showPlaces_(chat) {
+  const u = getUser_(chat);
+  send_(chat, placesText_(u), placesKb_(u));
+}
+
+function editPlaces_(chat, mid, u) {
+  tg_('editMessageText', { chat_id: chat, message_id: mid, text: placesText_(u), parse_mode: 'HTML', reply_markup: placesKb_(u) });
+}
+
+function onPlace_(chat, mid, u, act, i) {
+  if (act === 'pl') return editPlaces_(chat, mid, u); // «Скасувати»
+  if (act === 'pa') {
+    if (!addPlace_(u)) return editPlaces_(chat, mid, u);
+    saveUser_(chat, u);
+    editPlaces_(chat, mid, u);
+    return askQueue_(chat); // одразу просимо обрати чергу для нового місця
+  }
+  if (i < 0 || i >= u.p.length) return;
+  if (act === 'pd') {
+    if (u.p.length < 2) return send_(chat, '⚠️ Має лишитися хоча б одне місце.');
+    return tg_('editMessageText', { chat_id: chat, message_id: mid, parse_mode: 'HTML',
+      text: '🗑 Видалити місце «<b>' + u.p[i].t + '</b>»?',
+      reply_markup: { inline_keyboard: [[{ text: 'Так, видалити', callback_data: 'pdy:' + i }, { text: 'Скасувати', callback_data: 'pl' }]] } });
+  }
+  if (act === 'pdy') {
+    removePlace_(u, i); saveUser_(chat, u);
+    return editPlaces_(chat, mid, u);
+  }
+  if (act === 'pr') {
+    u.rn = i; saveUser_(chat, u);
+    return send_(chat, '✏️ Надішліть нову назву для «<b>' + u.p[i].t + '</b>» (до 20 символів) окремим повідомленням.');
+  }
+  if (act === 'pm') {
+    u.p[i].m = !u.p[i].m; saveUser_(chat, u);
+    return editPlaces_(chat, mid, u);
+  }
+  u.a = i; u.q = u.p[i].q; saveUser_(chat, u);
+  if (act === 'pq') return askQueue_(chat);
+  editPlaces_(chat, mid, u);
+  if (!u.q) askQueue_(chat); else showMy_(chat);
+}
+
+/* ===================== ДВА ГРАФІКИ: БУЛО / СТАЛО + КАНАЛ ОБЛЕНЕРГО ===================== */
+
+// Остання зміна графіка за сьогодні: що було і що стало (null, якщо змін не було)
+function getCompare_() {
+  const raw = PropertiesService.getScriptProperties().getProperty('cmp');
+  if (!raw) return null;
+  const c = JSON.parse(raw);
+  if (c.day !== today_()) return null;
+  return { at: c.at, old: unpackDay_(c.old), new: unpackDay_(c.new) };
+}
+
+function showCompare_(chat, q) {
+  const c = getCompare_();
+  if (!c || !c.old[q]) return send_(chat, 'ℹ️ Змін графіка за сьогодні поки не було.');
+  const t = Utilities.formatDate(new Date(c.at), CFG.TZ, 'HH:mm');
+  send_(chat, '🆚 <b>Графік змінився о ' + t + '</b>\n\n⏪ <b>Було</b>\n' + queueText_(q, c.old[q]) +
+    '\n\n⏩ <b>Стало</b>\n' + queueText_(q, c.new[q]) + timeFoot_());
+}
+
+function escHtml_(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+function chText_(html) {
+  return String(html).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
+    .replace(/&mdash;/g, '—').replace(/&ndash;/g, '–').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// Публічна веб-версія каналу: https://t.me/s/<канал>
+function channelPosts_() {
+  const r = UrlFetchApp.fetch('https://t.me/s/' + CFG.CHANNEL, { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } });
+  if (r.getResponseCode() !== 200) throw new Error('HTTP ' + r.getResponseCode());
+  const posts = [];
+  r.getContentText().split('tgme_widget_message_wrap').slice(1).forEach(chunk => {
+    const id = chunk.match(/data-post="[^"\/]+\/(\d+)"/);
+    const tx = chunk.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/);
+    if (id) posts.push({ id: +id[1], text: tx ? chText_(tx[1]) : '' });
+  });
+  return posts;
+}
+
+// Новий пост про графік → одразу пуш усім із увімкненими сповіщеннями.
+// Коли сайт оновиться, прийде «Графік оновлено» з кнопкою «Було / Стало».
+function checkChannel_() {
+  const props = PropertiesService.getScriptProperties(), posts = channelPosts_();
+  if (!posts.length) return;
+  const last = Number(props.getProperty('CH_LAST') || 0);
+  props.setProperty('CH_LAST', String(Math.max.apply(null, posts.map(p => p.id))));
+  if (!last) return; // перший запуск: лише запам'ятовуємо останній пост
+  const fresh = posts.filter(p => p.id > last && /графік|графіки|черг/i.test(p.text)).sort((a, b) => a.id - b.id).slice(-3);
+  if (!fresh.length) return;
+  const all = props.getProperties();
+  fresh.forEach(p => {
+    const body = escHtml_(p.text.length > 800 ? p.text.slice(0, 800) + '…' : p.text);
+    const kb = { inline_keyboard: [[{ text: '📢 Відкрити в каналі', url: 'https://t.me/' + CFG.CHANNEL + '/' + p.id }]] };
+    Object.keys(all).forEach(k => {
+      if (k.indexOf('u_') !== 0) return;
+      try {
+        const u = normUser_(JSON.parse(all[k]));
+        if (u.n && u.ch !== false) send_(k.slice(2), '📢 <b>Миколаївобленерго</b>\n\n' + body + timeFoot_(), kb);
+      } catch (e) { console.error(e); }
+    });
+  });
+}
+
+// Діагностика (запустіть вручну): чи бачить бот пости каналу
+function channelProbe() {
+  const posts = channelPosts_();
+  console.log('Знайдено постів: ' + posts.length + ', останній id: ' + Math.max.apply(null, posts.map(p => p.id).concat([0])));
+  posts.slice(-3).forEach(p => console.log('#' + p.id + ': ' + p.text.slice(0, 160).replace(/\n/g, ' ')));
+}
+
+/* ===================== КОРИСТУВАЧІ: ЛІЧИЛЬНИК І СПИСОК ===================== */
+
+const ONLINE_MS = 5 * 60000; // «зараз у боті» = щось робив за останні 5 хвилин
+
+// Запам'ятовує ім'я, юзернейм і час останньої дії (не частіше разу на хвилину)
+function seen_(from) {
+  try {
+    const id = String(from.id), cache = CacheService.getScriptCache();
+    if (cache.get('sn_' + id)) return;
+    cache.put('sn_' + id, '1', 60);
+    PropertiesService.getScriptProperties().setProperty('m_' + id, JSON.stringify({
+      n: [from.first_name, from.last_name].filter(Boolean).join(' ').slice(0, 80),
+      un: from.username || '', at: Date.now()
+    }));
+  } catch (e) { console.error('seen: ' + e); }
+}
+
+function markBlocked_(chat) {
+  const props = PropertiesService.getScriptProperties();
+  const m = JSON.parse(props.getProperty('m_' + chat) || '{}');
+  m.b = 1;
+  props.setProperty('m_' + chat, JSON.stringify(m));
+  CacheService.getScriptCache().remove('sn_' + chat);
+}
+
+// Усі, в кого є бот (крім тих, хто його заблокував)
+function usersList_() {
+  const all = PropertiesService.getScriptProperties().getProperties(), ids = {};
+  Object.keys(all).forEach(k => { const x = k.match(/^[um]_(\d+)$/); if (x) ids[x[1]] = 1; });
+  return Object.keys(ids).map(id => Object.assign(JSON.parse(all['m_' + id] || '{}'), { id: id })).filter(x => !x.b);
+}
+
+// Імена старих користувачів, які ще нічого не натискали після оновлення
+function fillNames_(list) {
+  list.filter(x => x.n === undefined).slice(0, 25).forEach(x => {
+    const r = JSON.parse(tg_('getChat', { chat_id: x.id }).getContentText());
+    if (!r.ok) return;
+    x.n = [r.result.first_name, r.result.last_name].filter(Boolean).join(' ');
+    x.un = r.result.username || '';
+    PropertiesService.getScriptProperties().setProperty('m_' + x.id, JSON.stringify({ n: x.n, un: x.un, at: 0 }));
+  });
+}
+
+// Запити міні-застосунку «stats» (усім) та «users» (лише власнику)
+function usersDoPost_(e) {
+  let b;
+  try { b = JSON.parse(e.postData.contents); } catch (x) { return null; }
+  if (!b || b.mini !== 1 || (b.action !== 'stats' && b.action !== 'users')) return null;
+  try {
+    const me = miniAuth_(b.initData); // перевірка підпису Telegram
+    seen_(me);
+    const owner = String(PropertiesService.getScriptProperties().getProperty('ADMIN_ID') || '').trim();
+    const admin = owner === String(me.id);
+    if (b.action === 'users' && !admin) return miniJson_({ ok: false, error: 'Доступ заборонено' });
+    const list = usersList_(), now = Date.now(), online = x => now - x.at < ONLINE_MS;
+    const out = { ok: true, admin: admin, total: list.length, online: list.filter(online).length };
+    if (b.action === 'users') {
+      fillNames_(list);
+      out.users = list.sort((a, c) => (c.at || 0) - (a.at || 0)).slice(0, 300)
+        .map(x => ({ n: x.n || '', un: x.un || '', online: online(x) }));
+    }
+    return miniJson_(out);
+  } catch (err) {
+    console.error('users: ' + (err.stack || err));
+    return miniJson_({ ok: false, error: String(err.message || err) });
+  }
+}
