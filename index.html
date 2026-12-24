@@ -267,7 +267,6 @@ function addrCard(){
  return `<div class="card">${head}${body}${st>0?'<button class="btn" data-ad="back">‹ Назад</button>':''}</div>`}
 function renderAddr(){const el=$('#addr');if(el&&D)el.innerHTML=addrCard()}
 
-let HASTEL=false;
 let NI=null;
 const niIdx=()=>NI!=null&&NI<D.cfg.p.length?NI:D.cfg.a;
 function notify(){const c=D.cfg,K=['on','maybe','off'],i=niIdx(),pc=c.p[i].c||{on:true,maybe:true,off:true};
@@ -278,7 +277,6 @@ function notify(){const c=D.cfg,K=['on','maybe','off'],i=niIdx(),pc=c.p[i].c||{o
  ${ofsCard()}
  <div class="card"><div class="sw"><div><b>Пости каналу Обленерго</b><div class="sub">Одразу, коли виходить новий графік</div></div><div class="tg ${c.ch?'on':''}" id="tgch"></div></div></div>
  <div class="card"><div class="sw"><div><b>Графік на завтра</b><div class="sub">Коли з’явиться і коли зміниться</div></div><div class="tg ${c.tm!==false?'on':''}" id="tgtm"></div></div></div>
- <div class="card"><h2>Номер телефону</h2><div class="sub" style="margin-bottom:8px">Добровільно. Номер бачить лише власник бота.</div>${HASTEL?'<button class="btn" id="teldel">Видалити мій номер</button>':'<button class="btn" id="telshare">📱 Поділитися номером</button>'}</div>
  <button class="btn" id="test">Надіслати тестове сповіщення</button>`}
 function queue(){const n=D.cfg.p.length;
  const find='<div id="addr"></div>';
@@ -346,9 +344,6 @@ document.addEventListener('click',e=>{
  if(t.dataset.show!==undefined){buzz();setActive(+t.dataset.show);return go('home')}
  if(t.dataset.q){const i=+t.dataset.i,q=t.dataset.q;D.cfg.p[i].q=q;if(i===D.cfg.a)D.cfg.q=q;buzz();render();toast(D.cfg.p[i].t+': черга '+q);return call('place',{i,q})}
  if(t.id==='tgtm'){D.cfg.tm=D.cfg.tm===false;buzz();return saveN()}
- if(t.id==='telshare'){if(!tg||!tg.requestContact||!tg.isVersionAtLeast('6.9'))return toast('Оновіть Telegram або напишіть боту /phone',4000);
-  return tg.requestContact(ok=>{if(ok){HASTEL=true;render();toast('Номер надіслано боту')}})}
- if(t.id==='teldel')return rpcDirect('delPhone',{}).then(r=>{if(r&&r.ok){HASTEL=false;render();toast('Номер видалено')}}).catch(()=>toast('Немає зв’язку'));
  if(t.id==='tgch'){D.cfg.ch=!D.cfg.ch;buzz();return saveN()}
  if(t.id==='tgon'){D.cfg.n=!D.cfg.n;buzz();return saveN()}
  /* «Раніше / Вчасно / Пізніше»: міняємо лише чернетку, на сервер іде після «Зберегти» */
@@ -397,12 +392,12 @@ setInterval(()=>{if(D&&!pend)render()},60000);
 /* ---- лічильник користувачів і список (лише для власника) ---- */
 let ADM=false,US=null;
 function pingStats(){if(!initData||document.hidden)return;
- rpcDirect('stats',{}).then(r=>{if(!r||!r.ok)return;ADM=r.admin;if(HASTEL!==!!r.tel){HASTEL=!!r.tel;render()}$('#stats').textContent=`Зараз у боті: ${r.online} · Мають бота: ${r.total}`;if(!US)renderAdm()}).catch(()=>{})}
+ rpcDirect('stats',{}).then(r=>{if(!r||!r.ok)return;ADM=r.admin;$('#stats').textContent=`Зараз у боті: ${r.online} · Мають бота: ${r.total}`;if(!US)renderAdm()}).catch(()=>{})}
 function openUsers(){rpcDirect('users',{}).then(r=>{if(!r.ok)return toast(r.error);US=r.users;renderAdm()}).catch(()=>toast('Немає зв’язку із сервером'))}
 function renderAdm(){const el=$('#adm');
  if(!ADM){el.innerHTML='';return}
  if(!US){el.innerHTML='<button class="btn" data-us="open" style="margin-bottom:8px">👥 Список користувачів</button>';return}
- el.innerHTML=`<div class="card"><div class="adh"><h2>Користувачі</h2><button class="adx" data-us="close" aria-label="Закрити">✕</button></div><div class="adl">${US.map(u=>`<div class="row"><span>${u.online?'🟢 ':''}${esc(u.n||'Без імені')}${u.tel?'<br><small style="user-select:all">'+esc(u.tel)+'</small>':''}</span><span class="sub">${u.un?'@'+esc(u.un):'без юзернейма'}</span></div>`).join('')}</div></div>`}
+ el.innerHTML=`<div class="card"><div class="adh"><h2>Користувачі</h2><button class="adx" data-us="close" aria-label="Закрити">✕</button></div><div class="adl">${US.map(u=>`<div class="row"><span>${u.online?'🟢 ':''}${esc(u.n||'Без імені')}</span><span class="sub">${u.un?'@'+esc(u.un):'без юзернейма'}</span></div>`).join('')}</div></div>`}
 setTimeout(pingStats,1500);setInterval(pingStats,60000);
 document.addEventListener('visibilitychange',pingStats);
 boot();
